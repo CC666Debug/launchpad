@@ -25,6 +25,19 @@ static class Native
     public static extern uint PrivateExtractIcons(string file, int index, int cx, int cy, IntPtr[] icons, int[] ids, uint n, uint flags);
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr h);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    static extern IntPtr SendMsg(IntPtr h, int msg, IntPtr w, IntPtr l);
+    static long _lastScroll;
+    /// <summary>While dragging over a list, scroll it when the mouse is near the top or bottom edge.</summary>
+    public static void DragScroll(System.Windows.Forms.ListView lv, System.Drawing.Point p)
+    {
+        int edge = 36, h = lv.ClientSize.Height;
+        int dy = p.Y < edge ? -1 : p.Y > h - edge ? 1 : 0;
+        if (dy == 0 || Environment.TickCount64 - _lastScroll < 40) return;
+        _lastScroll = Environment.TickCount64;
+        int near = dy < 0 ? edge - p.Y : p.Y - (h - edge);   // faster the closer you get to the edge
+        SendMsg(lv.Handle, 0x1014 /* LVM_SCROLL */, IntPtr.Zero, (IntPtr)(dy * Math.Clamp(near, 4, 30)));
+    }
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]

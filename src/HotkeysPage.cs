@@ -45,6 +45,7 @@ class HotkeysPage : UserControl
             e.Effect = e.Data.GetDataPresent(typeof(DragIds)) ? DragDropEffects.Move
                      : e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(DataFormats.Text) ? DragDropEffects.Copy : DragDropEffects.None;
             var p = _list.PointToClient(new Point(e.X, e.Y));
+            Native.DragScroll(_list, p);
             var it = _list.GetItemAt(p.X, p.Y);
             foreach (ListViewItem i in _list.Items) i.Focused = i == it;
         };

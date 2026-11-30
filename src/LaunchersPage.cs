@@ -79,6 +79,7 @@ class LaunchersPage : UserControl
             if (!e.Data.GetDataPresent(typeof(ListViewItem))) return;
             e.Effect = DragDropEffects.Move;
             var p = _list.PointToClient(new Point(e.X, e.Y));
+            Native.DragScroll(_list, p);
             int at = _list.InsertionMark.NearestIndex(p);
             if (at >= 0) { var b = _list.GetItemRect(at); _list.InsertionMark.AppearsAfterItem = p.Y > b.Top + b.Height / 2; }
             _list.InsertionMark.Index = at;
