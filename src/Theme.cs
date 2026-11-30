@@ -9,6 +9,7 @@ static class Theme
     public static string Mode = "";      // "" = like Windows, "light", "dark"
     public static string Palette = "";   // "", red, blue, green, yellow
     public static string AccentHex = ""; // "" = the palette's own
+    public static string MainHex = "";   // Palette "custom": the whole theme is made from this one color
     public static event Action Changed;
 
     // name, key, swatch color  (same as Markpad)
@@ -32,7 +33,32 @@ static class Theme
                       new("#1d1b15", "#25221a", "#ece7da", "#a39d8c", "#463f2f", "#d4ae4f", "#312d23")),
     };
 
-    static Pal P => (Pals.TryGetValue(Palette, out var p) ? p : Pals[""]) is var x && Dark ? x.Dark : x.Light;
+    static Pal P => Palette == "custom" && MainHex != "" ? CustomPal() : (Pals.TryGetValue(Palette, out var p) ? p : Pals[""]) is var x && Dark ? x.Dark : x.Light;
+
+    // Custom main color (same as Markpad / Hue Deck / RadioWizard): Plain's colors tinted toward it in OKLab, accent = it at a readable lightness.
+    static Pal CustomPal()
+    {
+        var b = Dark ? Pals[""].Dark : Pals[""].Light;
+        string T(string baseHex, double tl, double td) => OkTint(MainHex, baseHex, Dark ? td : tl);
+        return new(T(b.Bg, .05, .10), T(b.Panel, .10, .13), T(b.Text, .10, .06), T(b.Muted, .22, .22), T(b.BorderC, .20, .24),
+                   Dark ? OkLight(MainHex, .70, .85) : OkLight(MainHex, .40, .55), T(b.Hover, .15, .18));
+    }
+    static double[] OkLab(string hex)
+    {
+        var c = ColorTranslator.FromHtml(hex);
+        static double Lin(int v) { double x = v / 255.0; return x <= 0.04045 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); }
+        double r = Lin(c.R), g = Lin(c.G), bl = Lin(c.B);
+        double l = Math.Cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * bl), m = Math.Cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * bl), s = Math.Cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * bl);
+        return new[] { 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s };
+    }
+    static string LabHex(double L, double A, double B)
+    {
+        double l = Math.Pow(L + 0.3963377774 * A + 0.2158037573 * B, 3), m = Math.Pow(L - 0.1055613458 * A - 0.0638541728 * B, 3), s = Math.Pow(L - 0.0894841775 * A - 1.2914855480 * B, 3);
+        static int G(double v) => (int)Math.Round(255 * Math.Clamp(v <= 0.0031308 ? 12.92 * v : 1.055 * Math.Pow(v, 1 / 2.4) - 0.055, 0, 1));
+        return $"#{G(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s):x2}{G(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s):x2}{G(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s):x2}";
+    }
+    static string OkTint(string main, string baseHex, double t) { var a = OkLab(main); var b = OkLab(baseHex); return LabHex(b[0] + (a[0] - b[0]) * t, b[1] + (a[1] - b[1]) * t, b[2] + (a[2] - b[2]) * t); }
+    static string OkLight(string main, double lo, double hi) { var a = OkLab(main); return LabHex(Math.Clamp(a[0], lo, hi), a[1], a[2]); }
     static Color C(string hex) => ColorTranslator.FromHtml(hex);
 
     public static Color Back => C(P.Panel);
@@ -56,12 +82,12 @@ static class Theme
         catch { return false; }
     }
 
-    class Saved { public string palette { get; set; } = ""; public string accent { get; set; } = ""; }
+    class Saved { public string palette { get; set; } = ""; public string accent { get; set; } = ""; public string main { get; set; } = ""; }
 
     public static void Load()
     {
         try { var m = File.ReadAllText(Paths.ThemeFile).Trim(); Mode = m is "light" or "dark" ? m : ""; } catch { Mode = ""; }
-        try { var s = JsonSerializer.Deserialize<Saved>(File.ReadAllText(Paths.SettingsFile)); Palette = s.palette ?? ""; AccentHex = s.accent ?? ""; } catch { }
+        try { var s = JsonSerializer.Deserialize<Saved>(File.ReadAllText(Paths.SettingsFile)); Palette = s.palette ?? ""; AccentHex = s.accent ?? ""; MainHex = s.main ?? ""; } catch { }
         Dark = Mode == "" ? WindowsDark() : Mode == "dark";
         // follow Windows when set to "like the system"
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += (s, e) =>
@@ -78,7 +104,7 @@ static class Theme
         {
             Directory.CreateDirectory(Paths.Root);
             File.WriteAllText(Paths.ThemeFile, Mode == "" ? "system" : Mode);
-            File.WriteAllText(Paths.SettingsFile, JsonSerializer.Serialize(new Saved { palette = Palette, accent = AccentHex }));
+            File.WriteAllText(Paths.SettingsFile, JsonSerializer.Serialize(new Saved { palette = Palette, accent = AccentHex, main = MainHex }));
         }
         catch { }
     }
@@ -95,6 +121,7 @@ static class Theme
 
     public static void SetPalette(string p) { Palette = p; AccentHex = ""; Save(); Changed?.Invoke(); }   // a new color brings its own accent
     public static void SetAccent(string hex) { AccentHex = hex ?? ""; Save(); Changed?.Invoke(); }
+    public static void SetMain(string hex) { if (Palette != "custom") AccentHex = ""; MainHex = hex ?? ""; Palette = "custom"; Save(); Changed?.Invoke(); }
 
     /// <summary>Color a form and everything inside it.</summary>
     public static void Apply(Control root)

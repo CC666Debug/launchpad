@@ -12,7 +12,10 @@ class ThemeDialog : ThemedDialog
         Controls.Add(body); body.BringToFront();
 
         body.Controls.Add(Head("Color"));
-        body.Controls.Add(Row(Theme.Palettes.Select(p => Swatch("palette", p.Key, p.Name, p.Swatch))));
+        var palRow = Row(Theme.Palettes.Select(p => Swatch("palette", p.Key, p.Name, p.Swatch)));
+        var mainBtn = Swatch("palette", "custom", "Custom…", "main");   // the whole theme from one color you pick
+        palRow.Controls.Add(mainBtn);
+        body.Controls.Add(palRow);
         body.Controls.Add(Head("Light or dark"));
         body.Controls.Add(Row(new[] { Swatch("mode", "light", "Light", "#f3f2ef"), Swatch("mode", "dark", "Dark", "#25262a"), Swatch("mode", "", "Like Windows", "half") }));
         body.Controls.Add(Head("Accent (tabs, highlights)"));
@@ -59,7 +62,7 @@ class ThemeDialog : ThemedDialog
             }
             else
             {
-                using var br = new SolidBrush(color == "own" ? ThemeOwnAccent() : ColorTranslator.FromHtml(color));
+                using var br = new SolidBrush(color == "own" ? ThemeOwnAccent() : color == "main" ? (Theme.MainHex != "" ? ColorTranslator.FromHtml(Theme.MainHex) : Theme.Accent) : ColorTranslator.FromHtml(color));
                 g.FillEllipse(br, dot);
             }
             using (var pen = new Pen(Theme.Border)) g.DrawEllipse(pen, dot);
@@ -67,7 +70,12 @@ class ThemeDialog : ThemedDialog
         };
         b.Click += (s, e) =>
         {
-            if (group == "palette") Theme.SetPalette(val);
+            if (group == "palette" && val == "custom")
+            {
+                using var cd = new ColorDialog { FullOpen = true, Color = Theme.MainHex != "" ? ColorTranslator.FromHtml(Theme.MainHex) : Theme.Accent };
+                if (cd.ShowDialog(this) == DialogResult.OK) Theme.SetMain(ColorTranslator.ToHtml(cd.Color));
+            }
+            else if (group == "palette") Theme.SetPalette(val);
             else if (group == "mode") Theme.SetMode(val);
             else Theme.SetAccent(val);
             Refresh2();
