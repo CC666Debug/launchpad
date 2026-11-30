@@ -48,7 +48,14 @@ class LaunchersPage : UserControl
         Controls.Add(right); Controls.Add(left);
         _tip.SetToolTip(_saved, "Click one to change it. Double-click runs it.");
         _tip.SetToolTip(hk, "A hotkey that runs this launcher");
-        _saved.SelectedIndexChanged += (s, e) => { var x = CurSaved; if (x != null && !_filling) LoadFile(x); };
+        _saved.SelectedIndexChanged += (s, e) =>
+        {
+            if (_filling) return;
+            var x = CurSaved;
+            if (x == null) return;
+            if (!OkToDrop()) { _filling = true; _saved.SelectedIndex = _savedExes.FindIndex(f => string.Equals(f, _shown, StringComparison.OrdinalIgnoreCase)); _filling = false; return; }
+            LoadFile(x);
+        };
         _saved.DoubleClick += (s, e) => RunSaved();
         run.Click += (s, e) => RunSaved();
         hk.Click += (s, e) => { var x = CurSaved; if (x != null) MakeHotkey?.Invoke(x, Path.GetFileNameWithoutExtension(x)); };
@@ -92,16 +99,22 @@ class LaunchersPage : UserControl
         up.Click += (s, e) => MoveItem(-1);
         down.Click += (s, e) => MoveItem(1);
         test.Click += (s, e) => { foreach (ListViewItem i in _list.Items) Try(() => Process.Start(new ProcessStartInfo((string)i.Tag) { UseShellExecute = true })); };
-        newB.Click += (s, e) => { _list.Items.Clear(); _iconLoc = null; _lastSaved = null; _filling = true; _saved.ClearSelected(); _filling = false; UpdatePreview(); };
+        newB.Click += (s, e) => { if (!OkToDrop()) return; _list.Items.Clear(); _iconLoc = null; _lastSaved = null; _filling = true; _saved.ClearSelected(); _filling = false; UpdatePreview(); };
         icon.Click += (s, e) => PickIcon();
         _iconBox.Click += (s, e) => { _iconLoc = null; UpdatePreview(); };
         save.Click += (s, e) => Save();
-        open.Click += (s, e) => OpenFile();
+        open.Click += (s, e) => { if (OkToDrop()) OpenFile(); };
         UpdatePreview();
         FillSaved();
     }
 
     bool _filling;
+    bool _dirty;      // the list has changes that aren't saved yet
+    string _shown;    // saved launcher the list came from
+
+    /// <summary>True when there's nothing unsaved, or you said it's fine to lose it.</summary>
+    bool OkToDrop() => !_dirty || MessageBox.Show(this, "Your list has changes you haven't saved.\nLose them?", "LaunchPad",
+        MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     string CurSaved => _saved.SelectedIndex >= 0 && _saved.SelectedIndex < _savedExes.Count ? _savedExes[_saved.SelectedIndex] : null;
 
     public void FillSaved(string select = null)
@@ -233,6 +246,7 @@ class LaunchersPage : UserControl
         var old = _iconBox.Image;
         _iconBox.Image = Icons.FromLocation(CurrentIcon(), 32);
         old?.Dispose();
+        _dirty = _list.Items.Count > 0;
     }
 
     void PickIcon()
@@ -280,6 +294,7 @@ class LaunchersPage : UserControl
         if (err != null) { MessageBox.Show(err, "LaunchPad"); return; }
         Shortcut.Write(dlg.FileName, exe, "", Paths.Launchers, exe + ",0", "Opens: " + string.Join(", ", names));
         _lastSaved = dlg.FileName;
+        _dirty = false; _shown = exe;
         FillSaved(exe);
         MessageBox.Show($"Saved:\n{dlg.FileName}\n\nDouble-click it to open everything at once.", "LaunchPad");
     }
@@ -330,6 +345,7 @@ class LaunchersPage : UserControl
         _lastSaved = picked.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ? picked
             : Path.Combine(Paths.Desktop, Path.GetFileNameWithoutExtension(file) + ".lnk");
         UpdatePreview();
+        _dirty = false; _shown = file;
         if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !string.Equals(CurSaved, file, StringComparison.OrdinalIgnoreCase)) FillSaved(file);
     }
 }
