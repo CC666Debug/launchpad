@@ -13,6 +13,9 @@ class LaunchersPage : UserControl
     readonly ToolTip _tip = new();
     string _iconLoc;     // chosen "file,index"; null = automatic (first item's icon)
     string _lastSaved;   // Desktop .lnk this list came from / was saved to
+    readonly ListBox _saved = new() { Dock = DockStyle.Fill, IntegralHeight = false, Font = new Font("Segoe UI", 11) };
+    readonly List<string> _savedExes = new();
+    public Action<string, string> MakeHotkey;   // (launcher exe, name)
 
     public LaunchersPage()
     {
@@ -21,7 +24,7 @@ class LaunchersPage : UserControl
         _list.Columns.Add("Name", 240); _list.Columns.Add("Path", 520);
         Theme.HookListView(_list);
 
-        var hint = new Label { Text = "Drag icons, files, folders, shortcuts or web links here. Or paste a link below.", Dock = DockStyle.Top, Height = 30, Padding = new Padding(8, 8, 8, 0), Tag = "dim" };
+        var hint = new Label { Text = "Drag icons, files, folders, shortcuts, web links or a launcher you made here. Or paste a link below.", Dock = DockStyle.Top, Height = 30, Padding = new Padding(8, 8, 8, 0), Tag = "dim" };
 
         var linkRow = new Panel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(6) };
         var add = Theme.MakeButton("Add", 70); add.Dock = DockStyle.Right;
@@ -33,7 +36,24 @@ class LaunchersPage : UserControl
         var icon = Theme.MakeButton("Icon...", 75); var save = Theme.MakeButton("Save", 80);
         row.Controls.AddRange(new Control[] { up, down, remove, test, newB, open, _iconBox, icon, save });
 
-        Controls.Add(_list); Controls.Add(hint); Controls.Add(linkRow); Controls.Add(row);
+        // left: every launcher you've saved, kept in LaunchPad's Launchers folder
+        var left = new Panel { Dock = DockStyle.Left, Width = 250, Padding = new Padding(6) };
+        var savedHead = new Label { Text = "Your launchers", Dock = DockStyle.Top, Height = 26, Tag = "dim" };
+        var lbtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(0, 4, 0, 0) };
+        var run = Theme.MakeButton("Run", 70); var del = Theme.MakeButton("Delete", 70); var hk = Theme.MakeButton("Make a hotkey...", 232);
+        lbtns.Controls.AddRange(new Control[] { run, del, hk });
+        left.Controls.Add(_saved); left.Controls.Add(savedHead); left.Controls.Add(lbtns);
+        var right = new Panel { Dock = DockStyle.Fill };
+        right.Controls.Add(_list); right.Controls.Add(hint); right.Controls.Add(linkRow); right.Controls.Add(row);
+        Controls.Add(right); Controls.Add(left);
+        _tip.SetToolTip(_saved, "Click one to change it. Double-click runs it.");
+        _tip.SetToolTip(hk, "A hotkey that runs this launcher");
+        _saved.SelectedIndexChanged += (s, e) => { var x = CurSaved; if (x != null && !_filling) LoadFile(x); };
+        _saved.DoubleClick += (s, e) => RunSaved();
+        run.Click += (s, e) => RunSaved();
+        hk.Click += (s, e) => { var x = CurSaved; if (x != null) MakeHotkey?.Invoke(x, Path.GetFileNameWithoutExtension(x)); };
+        del.Click += (s, e) => DeleteSaved();
+        VisibleChanged += (s, e) => { if (Visible) FillSaved(); };
 
         _tip.SetToolTip(_iconBox, "Click to go back to the first item's icon");
         _tip.SetToolTip(newB, "Start a new, empty list");
@@ -71,12 +91,68 @@ class LaunchersPage : UserControl
         up.Click += (s, e) => MoveItem(-1);
         down.Click += (s, e) => MoveItem(1);
         test.Click += (s, e) => { foreach (ListViewItem i in _list.Items) Try(() => Process.Start(new ProcessStartInfo((string)i.Tag) { UseShellExecute = true })); };
-        newB.Click += (s, e) => { _list.Items.Clear(); _iconLoc = null; _lastSaved = null; UpdatePreview(); };
+        newB.Click += (s, e) => { _list.Items.Clear(); _iconLoc = null; _lastSaved = null; _filling = true; _saved.ClearSelected(); _filling = false; UpdatePreview(); };
         icon.Click += (s, e) => PickIcon();
         _iconBox.Click += (s, e) => { _iconLoc = null; UpdatePreview(); };
         save.Click += (s, e) => Save();
         open.Click += (s, e) => OpenFile();
         UpdatePreview();
+        FillSaved();
+    }
+
+    bool _filling;
+    string CurSaved => _saved.SelectedIndex >= 0 && _saved.SelectedIndex < _savedExes.Count ? _savedExes[_saved.SelectedIndex] : null;
+
+    public void FillSaved(string select = null)
+    {
+        _filling = true;
+        try
+        {
+            var keep = select ?? CurSaved;
+            _saved.BeginUpdate(); _saved.Items.Clear(); _savedExes.Clear();
+            if (Directory.Exists(Paths.Launchers))
+                foreach (var exe in Directory.GetFiles(Paths.Launchers, "*.exe").OrderBy(f => Path.GetFileName(f), StringComparer.CurrentCultureIgnoreCase))
+                {
+                    var d = LauncherBuilder.Read(exe);
+                    if (d == null) continue;
+                    _savedExes.Add(exe);
+                    _saved.Items.Add($"{Path.GetFileNameWithoutExtension(exe)}   ({d.items.Length})");
+                }
+            _saved.EndUpdate();
+            _saved.SelectedIndex = keep == null ? -1 : _savedExes.FindIndex(x => string.Equals(x, keep, StringComparison.OrdinalIgnoreCase));
+        }
+        finally { _filling = false; }
+    }
+
+    void RunSaved()
+    {
+        var x = CurSaved; if (x == null) return;
+        Try(() => Process.Start(new ProcessStartInfo(x) { UseShellExecute = true }));
+    }
+
+    void DeleteSaved()
+    {
+        var x = CurSaved; if (x == null) return;
+        var name = Path.GetFileNameWithoutExtension(x);
+        if (MessageBox.Show(this, $"Delete the launcher \"{name}\"?\nIts Desktop shortcut and any hotkey that runs it will stop working.", "LaunchPad",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        try { File.Delete(x); } catch (Exception e) { MessageBox.Show(this, "Couldn't delete: " + e.Message, "LaunchPad"); return; }
+        var lnk = Path.Combine(Paths.Desktop, name + ".lnk");   // the shortcut Save made, if it still points here
+        Try(() => { if (File.Exists(lnk) && string.Equals(Shortcut.Read(lnk).Target, x, StringComparison.OrdinalIgnoreCase)) File.Delete(lnk); });
+        _list.Items.Clear(); _iconLoc = null; _lastSaved = null; UpdatePreview();
+        FillSaved();
+    }
+
+    /// <summary>A LaunchPad launcher (.exe, or a shortcut to one), or null.</summary>
+    static string LauncherOf(string p)
+    {
+        try
+        {
+            if (p.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(p)) p = Shortcut.Read(p).Target;
+            if (p != null && p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(p) && LauncherBuilder.Read(p) != null) return p;
+        }
+        catch { }
+        return null;
     }
 
     static void Try(Action a) { try { a(); } catch { } }
@@ -99,7 +175,14 @@ class LaunchersPage : UserControl
 
     void OnDrop(IDataObject d)
     {
-        if (d.GetDataPresent(DataFormats.FileDrop)) foreach (var f in (string[])d.GetData(DataFormats.FileDrop)) AddItem(f);
+        if (d.GetDataPresent(DataFormats.FileDrop))
+            foreach (var f in (string[])d.GetData(DataFormats.FileDrop))
+            {
+                var ln = LauncherOf(f);
+                if (ln == null) AddItem(f);
+                else if (_list.Items.Count == 0) LoadFile(f);                     // empty list: open it to change it
+                else foreach (var i in LauncherBuilder.Read(ln).items) AddItem(i); // otherwise: add what it opens
+            }
         else if (d.GetDataPresent(DataFormats.Text)) foreach (var l in ((string)d.GetData(DataFormats.Text)).Split('\n')) AddItem(l);
     }
 
@@ -196,6 +279,7 @@ class LaunchersPage : UserControl
         if (err != null) { MessageBox.Show(err, "LaunchPad"); return; }
         Shortcut.Write(dlg.FileName, exe, "", Paths.Launchers, exe + ",0", "Opens: " + string.Join(", ", names));
         _lastSaved = dlg.FileName;
+        FillSaved(exe);
         MessageBox.Show($"Saved:\n{dlg.FileName}\n\nDouble-click it to open everything at once.", "LaunchPad");
     }
 
@@ -245,5 +329,6 @@ class LaunchersPage : UserControl
         _lastSaved = picked.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ? picked
             : Path.Combine(Paths.Desktop, Path.GetFileNameWithoutExtension(file) + ".lnk");
         UpdatePreview();
+        if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !string.Equals(CurSaved, file, StringComparison.OrdinalIgnoreCase)) FillSaved(file);
     }
 }

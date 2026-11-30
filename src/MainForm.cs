@@ -37,6 +37,7 @@ class MainForm : Form
         _hotkeys.Restart = () => { Program.RestartRequested = true; _quitting = true; Close(); };
         _workspaces = new WorkspacesPage(_store, Changed);
         _workspaces.MakeHotkey = ws => { if (ws != null) { _hotkeys.AddWith(new HotAction { Kind = ActionKind.Workspace, WorkspaceId = ws.Id }, ws.Name); ShowPage(_hotkeys); } };
+        _launchers.MakeHotkey = (exe, name) => { _hotkeys.AddWith(new HotAction { Kind = ActionKind.Open, Target = exe, StartIn = Paths.Launchers, BringToFront = false }, name); ShowPage(_hotkeys); };
         _snippets = new SnippetsPage(_store, Changed);
         _search = new SearchPage(_store, Changed) { StatusText = () => _mgr.SearchStatus };
 
