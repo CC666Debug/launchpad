@@ -119,9 +119,9 @@ static class Theme
         Save(); Changed?.Invoke();
     }
 
-    public static void SetPalette(string p) { Palette = p; AccentHex = ""; Save(); Changed?.Invoke(); }   // a new color brings its own accent
+    public static void SetPalette(string p) { Palette = p; Save(); Changed?.Invoke(); }   // a picked accent stays; "Theme's own" follows the new color
     public static void SetAccent(string hex) { AccentHex = hex ?? ""; Save(); Changed?.Invoke(); }
-    public static void SetMain(string hex) { if (Palette != "custom") AccentHex = ""; MainHex = hex ?? ""; Palette = "custom"; Save(); Changed?.Invoke(); }
+    public static void SetMain(string hex) { MainHex = hex ?? ""; Palette = "custom"; Save(); Changed?.Invoke(); }
 
     /// <summary>Color a form and everything inside it.</summary>
     public static void Apply(Control root)

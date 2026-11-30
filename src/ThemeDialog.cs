@@ -72,6 +72,7 @@ class ThemeDialog : ThemedDialog
         {
             if (group == "palette" && val == "custom")
             {
+                if (Theme.MainHex != "" && Theme.Palette != "custom") Theme.SetMain(Theme.MainHex);   // back to the saved color right away; the picker can still change it
                 using var cd = new ColorDialog { FullOpen = true, Color = Theme.MainHex != "" ? ColorTranslator.FromHtml(Theme.MainHex) : Theme.Accent };
                 if (cd.ShowDialog(this) == DialogResult.OK) Theme.SetMain(ColorTranslator.ToHtml(cd.Color));
             }
