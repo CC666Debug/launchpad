@@ -15,6 +15,7 @@ class LaunchersPage : UserControl
     string _lastSaved;   // Desktop .lnk this list came from / was saved to
     readonly ListBox _saved = new() { Dock = DockStyle.Fill, IntegralHeight = false, Font = new Font("Segoe UI", 11) };
     readonly List<string> _savedExes = new();
+    readonly SearchBox _find = new() { Dock = DockStyle.Top, PlaceholderText = "Search launchers" };
     public Action<string, string> MakeHotkey;   // (launcher exe, name)
 
     public LaunchersPage()
@@ -42,7 +43,10 @@ class LaunchersPage : UserControl
         var lbtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(0, 4, 0, 0) };
         var run = Theme.MakeButton("Run", 70); var del = Theme.MakeButton("Delete", 70); var hk = Theme.MakeButton("Make a hotkey...", 232);
         lbtns.Controls.AddRange(new Control[] { run, del, hk });
-        left.Controls.Add(_saved); left.Controls.Add(savedHead); left.Controls.Add(lbtns);
+        var findRow = new Panel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(0, 0, 0, 6) };
+        findRow.Controls.Add(_find);
+        left.Controls.Add(_saved); left.Controls.Add(findRow); left.Controls.Add(savedHead); left.Controls.Add(lbtns);
+        _find.TextChanged += (s, e) => FillSaved();
         var right = new Panel { Dock = DockStyle.Fill };
         right.Controls.Add(_list); right.Controls.Add(hint); right.Controls.Add(linkRow); right.Controls.Add(row);
         Controls.Add(right); Controls.Add(left);
@@ -129,6 +133,7 @@ class LaunchersPage : UserControl
                 {
                     var d = LauncherBuilder.Read(exe);
                     if (d == null) continue;
+                    if (!Match.Hit(_find.Text, Path.GetFileNameWithoutExtension(exe), string.Join(" ", d.items.Select(i => Icons.IsUrl(i) ? i : Path.GetFileNameWithoutExtension(i))))) continue;
                     _savedExes.Add(exe);
                     _saved.Items.Add($"{Path.GetFileNameWithoutExtension(exe)}   ({d.items.Length})");
                 }

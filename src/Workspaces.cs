@@ -193,6 +193,8 @@ class WorkspacesPage : UserControl
     readonly ListBox _spaces = new() { Dock = DockStyle.Fill, IntegralHeight = false, Font = new Font("Segoe UI", 11) };
     readonly ListView _items = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false };
     readonly ImageList _img = new() { ImageSize = new Size(20, 20), ColorDepth = ColorDepth.Depth32Bit };
+    readonly SearchBox _find = new() { Dock = DockStyle.Top, PlaceholderText = "Search workspaces" };
+    readonly List<Workspace> _vis = new();   // workspaces shown in the list (after the search)
 
     public WorkspacesPage(HotkeyStore store, Action changed)
     {
@@ -214,7 +216,10 @@ class WorkspacesPage : UserControl
         var save = Theme.MakeButton("Save current windows...", 232); var open = Theme.MakeButton("Open", 70);
         var ren = Theme.MakeButton("Rename", 78); var del = Theme.MakeButton("Delete", 70); var hk = Theme.MakeButton("Make a hotkey...", 232);
         lbtns.Controls.AddRange(new Control[] { save, open, ren, del, hk });
-        left.Controls.Add(_spaces); left.Controls.Add(lbtns);
+        var findRow = new Panel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(0, 0, 0, 6) };
+        findRow.Controls.Add(_find);
+        left.Controls.Add(_spaces); left.Controls.Add(findRow); left.Controls.Add(lbtns);
+        _find.TextChanged += (s, e) => Fill();
 
         var right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6) };
         var rbtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
@@ -255,14 +260,18 @@ class WorkspacesPage : UserControl
 
     public Action<Workspace> MakeHotkey;
 
-    Workspace Cur => _spaces.SelectedIndex >= 0 && _spaces.SelectedIndex < _store.Workspaces.Count ? _store.Workspaces[_spaces.SelectedIndex] : null;
+    Workspace Cur => _spaces.SelectedIndex >= 0 && _spaces.SelectedIndex < _vis.Count ? _vis[_spaces.SelectedIndex] : null;
 
     public void Fill(string selectId = null)
     {
         var keep = selectId ?? Cur?.Id;
-        _spaces.Items.Clear();
-        foreach (var w in _store.Workspaces) _spaces.Items.Add($"{w.Name}   ({w.Items.Count})");
-        int i = _store.Workspaces.FindIndex(w => w.Id == keep);
+        _spaces.Items.Clear(); _vis.Clear();
+        foreach (var w in _store.Workspaces)
+        {
+            if (!Match.Hit(_find.Text, w.Name, string.Join(" ", w.Items.Select(it => it.Name + " " + Path.GetFileNameWithoutExtension(it.Exe))))) continue;
+            _vis.Add(w); _spaces.Items.Add($"{w.Name}   ({w.Items.Count})");
+        }
+        int i = _vis.FindIndex(w => w.Id == keep);
         if (i >= 0) _spaces.SelectedIndex = i; else if (_spaces.Items.Count > 0) _spaces.SelectedIndex = 0; else FillItems();
     }
 

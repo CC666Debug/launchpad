@@ -22,6 +22,7 @@ sealed class HotkeyManager : NativeWindow, IDisposable
             if (h.Key == 0) { Status[h.Id] = "No key"; continue; }
             if (!h.Enabled) { Status[h.Id] = "Off"; continue; }
             if (store.Paused) { Status[h.Id] = "Paused"; continue; }
+            if (!store.InProfile(h)) { Status[h.Id] = "Not in this profile"; continue; }
             if (seen.TryGetValue((h.Mods, h.Key), out var other)) { Status[h.Id] = "Same keys as " + other; continue; }
             int id = _next++;
             if (Native.RegisterHotKey(Handle, id, h.Mods | Native.MOD_NOREPEAT, h.Key))
@@ -47,7 +48,7 @@ sealed class HotkeyManager : NativeWindow, IDisposable
 
     static bool Missing(HotAction a)
     {
-        if (a.Kind != ActionKind.Open) return false;
+        if (a.Kind is not (ActionKind.Open or ActionKind.PasteImage)) return false;
         var t = Environment.ExpandEnvironmentVariables(a.Target ?? "").Trim().Trim('"');
         return Path.IsPathRooted(t) && !File.Exists(t) && !Directory.Exists(t);
     }

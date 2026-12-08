@@ -29,6 +29,7 @@ class MainForm : Form
         ResizeEnd += (s, e) => SaveWindow();          // after you finish moving or resizing it
         Resize += (s, e) => { if (WindowState != FormWindowState.Minimized && IsHandleCreated && Visible) SaveWindow(); }; // maximize / restore
         Runner.Owner = this; Runner.Store = _store;
+        Runner.SwitchProfile = SwitchProfile;
         QuickSearch.Store = _store; QuickSearch.Save = () => { try { _store.Save(); } catch { } };
 
         _mgr.Apply(_store);
@@ -89,6 +90,8 @@ class MainForm : Form
         menu.Items.Add("Quick Search", null, (s, e) => QuickSearch.Show());
         var wsMenu = new ToolStripMenuItem("Open workspace");
         menu.Items.Add(wsMenu);
+        var profMenu = new ToolStripMenuItem("Hotkey profile");
+        menu.Items.Add(profMenu);
         menu.Items.Add("Hotkey cheat sheet", null, (s, e) => CheatSheet.Open(_store));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_miPause); menu.Items.Add(_miSnip); menu.Items.Add(_miStartup);
@@ -106,6 +109,15 @@ class MainForm : Form
             wsMenu.DropDownItems.Clear();
             foreach (var w in _store.Workspaces) { var ws = w; wsMenu.DropDownItems.Add(w.Name, null, async (o, a) => await Workspaces.Open(ws)); }
             wsMenu.Enabled = _store.Workspaces.Count > 0;
+            profMenu.DropDownItems.Clear();
+            profMenu.Visible = _store.Profiles.Count > 0;
+            foreach (var (id, name) in new[] { ("", "All hotkeys") }.Concat(_store.Profiles.Select(p => (p.Id, p.Name))))
+            {
+                var pid = id;
+                var mi = new ToolStripMenuItem(name) { Checked = (_store.Active?.Id ?? "") == pid };
+                mi.Click += (o, a) => SwitchProfile(pid);
+                profMenu.DropDownItems.Add(mi);
+            }
         };
 
         // keys another app was holding (e.g. Keyboard Launchpad): try again now and then
@@ -184,6 +196,12 @@ class MainForm : Form
             var names = tabs.Controls.Cast<Control>().Select(c => c.Text);
             try { Directory.CreateDirectory(Paths.Root); File.WriteAllText(Paths.TabsFile, string.Join(",", names)); } catch { }
         };
+    }
+
+    void SwitchProfile(string id)
+    {
+        _hotkeys.SetProfile(id);
+        Tray.Tip("LaunchPad", "Hotkeys: " + (_store.Active?.Name ?? "all on"), false);
     }
 
     void Changed()

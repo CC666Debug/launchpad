@@ -142,8 +142,9 @@ static class QuickSearch
             else if (Words(t).Any(w => w.StartsWith(ql))) sc = 70;
             else if (Initials(t).StartsWith(ql)) sc = 62;
             else if (t.Contains(ql)) sc = 50;
+            else if (Match.Hit(q, f.Title, null, false)) sc = 45;      // every word somewhere in the name, any order
             else if (InOrder(t, ql)) sc = 25;
-            else if (f.Sub != null && f.Sub.ToLowerInvariant().Contains(ql)) sc = 15;
+            else if (Match.Hit(q, f.Title, f.Sub, false)) sc = 15;     // words spread over name + where it's from
             if (sc == 0) continue;
             if (uses.TryGetValue(f.Key, out var u)) sc += Math.Min(u * 3, 30);
             if (f.Sub == "App" || f.Sub == "Desktop") sc -= 1;   // your own stuff wins ties
@@ -170,7 +171,7 @@ static class QuickSearch
 
     static IEnumerable<string> Words(string t) => t.Split(new[] { ' ', '-', '_', '.', '(', ')', '[', ']', '·' }, StringSplitOptions.RemoveEmptyEntries);
     static string Initials(string t) => new(Words(t).Select(w => w[0]).ToArray());
-    static bool InOrder(string t, string q) { int i = 0; foreach (var c in t) if (i < q.Length && c == q[i]) i++; return i == q.Length && q.Length >= 2; }
+    static bool InOrder(string t, string q) => Match.InOrder(t, q);
 
     public static void Used(Found f)
     {
@@ -184,7 +185,7 @@ static class QuickSearch
 
 class SearchForm : Form
 {
-    readonly TextBox _box = new() { Dock = DockStyle.Top, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 16) };
+    readonly SearchBox _box = new() { Dock = DockStyle.Top, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 16) };
     readonly ListBox _list = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 46, IntegralHeight = false };
     readonly Panel _boxPanel = new() { Dock = DockStyle.Top, Height = 54, Padding = new Padding(16, 12, 16, 6) };
     readonly Dictionary<string, Bitmap> _icons = new();
@@ -227,10 +228,10 @@ class SearchForm : Form
         _all = QuickSearch.Everything();
         var scr = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = new Point(scr.Left + (scr.Width - Width) / 2, scr.Top + scr.Height / 5);
-        _box.Text = "";
+        if (!QuickSearch.Store.Search.RememberLast) _box.Text = "";
         Refill();
         Show(); Activate(); Native.SetForegroundWindow(Handle);
-        _box.Focus();
+        _box.Focus(); _box.SelectAll();   // last search is there, selected: just type to replace it
     }
 
     int _ask;   // which typing round the file results belong to
@@ -322,6 +323,8 @@ class SearchForm : Form
         return b;
     }
 
+    static readonly Font TitleFont = new("Segoe UI", 11);
+
     void DrawRow(object s, DrawItemEventArgs e)
     {
         if (e.Index < 0 || e.Index >= _shown.Count) return;
@@ -333,7 +336,7 @@ class SearchForm : Form
         var icon = IconFor(f.IconSrc);
         if (icon != null) g.DrawImage(icon, e.Bounds.X + 16, e.Bounds.Y + 7, 32, 32);
         var x = e.Bounds.X + 60;
-        TextRenderer.DrawText(g, f.Title, new Font("Segoe UI", 11), new Rectangle(x, e.Bounds.Y + 3, e.Bounds.Width - x - 10, 24), Theme.Fore, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        Highlight.Draw(g, f.Title, TitleFont, new Rectangle(x, e.Bounds.Y + 3, e.Bounds.Width - x - 10, 24), Theme.Fore, f.Key == "" && f.Sub is "Website" or "Web search" or "File or folder" ? null : _box.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         TextRenderer.DrawText(g, f.Sub ?? "", Font, new Rectangle(x, e.Bounds.Y + 24, e.Bounds.Width - x - 10, 20), Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 }
@@ -406,6 +409,8 @@ class SearchPage : UserControl
         Opt("Your snippets (pastes them)", () => s.Snippets, v => s.Snippets = v);
         Opt("Files and folders from Everything" + (EverythingSearch.Running ? "" : "  (Everything isn't running right now)"), () => s.Files, v => s.Files = v);
         Opt("Offer a web search", () => s.Web, v => s.Web = v);
+        body.Controls.Add(new Label { Text = "When it opens:", AutoSize = true, Margin = new Padding(3, 16, 3, 4) });
+        Opt("Show my last search (selected, so typing replaces it)", () => s.RememberLast, v => s.RememberLast = v);
         body.Controls.Add(new Label { Text = "Tip: Enter opens it. Ctrl + Enter on a file opens the folder it's in.", AutoSize = true, Tag = "dim", Margin = new Padding(16, 8, 3, 3) });
         var clear = Theme.MakeButton("Forget what I picked most", 210); clear.Margin = new Padding(16, 12, 3, 3);
         clear.Click += (o, e) => { s.Uses.Clear(); _changed(); };

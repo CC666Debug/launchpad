@@ -9,8 +9,9 @@ class HotkeysPage : UserControl
     readonly Action _changed;   // save + re-register
     readonly ListView _list = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = true, ShowGroups = true };
     readonly ImageList _images = new() { ImageSize = new Size(20, 20), ColorDepth = ColorDepth.Depth32Bit };
-    readonly TextBox _search = new() { Width = 170, PlaceholderText = "Search", Margin = new Padding(3, 8, 3, 3) };
+    readonly SearchBox _search = new() { Width = 190, Margin = new Padding(3, 8, 3, 3) };
     readonly ComboBox _cat = new() { Width = 130, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(3, 8, 3, 3) };
+    readonly ComboBox _prof = new() { Width = 150, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(3, 8, 3, 3) };
     readonly Button _pause = Theme.MakeButton("Pause all", 90);
     readonly Label _summary = new() { Dock = DockStyle.Bottom, Height = 26, Padding = new Padding(8, 4, 8, 0), Tag = "dim" };
     readonly Dictionary<string, string> _iconKeys = new();
@@ -21,7 +22,7 @@ class HotkeysPage : UserControl
         Dock = DockStyle.Fill;
         _list.SmallImageList = _images;
         _list.Columns.Add("Name", 220); _list.Columns.Add("Hotkey", 170); _list.Columns.Add("Does", 320); _list.Columns.Add("Status", 170);
-        Theme.HookListView(_list);
+        Theme.HookListView(_list, () => _search.Text);
         // last column fills the rest, so there's no unpainted strip at the end of the header
         _list.ClientSizeChanged += (s, e) =>
         {
@@ -33,7 +34,7 @@ class HotkeysPage : UserControl
         var add = Theme.MakeButton("Add", 60); var edit = Theme.MakeButton("Edit", 60); var del = Theme.MakeButton("Delete", 70);
         var cats = Theme.MakeButton("Categories...", 110); var sheet = Theme.MakeButton("Cheat sheet", 100); var imp = Theme.MakeButton("Import...", 85); var exp = Theme.MakeButton("Export...", 85);
         var up = Theme.MakeButton("Up", 50); var down = Theme.MakeButton("Down", 60);
-        bar.Controls.AddRange(new Control[] { _search, _cat, add, edit, del, up, down, cats, sheet, imp, exp, _pause });
+        bar.Controls.AddRange(new Control[] { _search, _cat, _prof, add, edit, del, up, down, cats, sheet, imp, exp, _pause });
         up.Click += (s, e) => MoveSel(-1);
         down.Click += (s, e) => MoveSel(1);
 
@@ -88,6 +89,18 @@ class HotkeysPage : UserControl
         _list.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) DeleteSelected(); if (e.KeyCode == Keys.Enter) EditSelected(); };
         _search.TextChanged += (s, e) => Refill();
         _cat.SelectedIndexChanged += (s, e) => Refill();
+        new ToolTip().SetToolTip(_prof, "Profile: which categories are on. Pick Profiles... to make some.");
+        _prof.SelectedIndexChanged += (s, e) =>
+        {
+            if (_filling) return;
+            int i = _prof.SelectedIndex;
+            if (i == _prof.Items.Count - 1)   // "Profiles..."
+            {
+                using (var d = new ProfilesDialog(_store)) d.ShowDialog(this);
+                _changed(); Refill(); return;
+            }
+            SetProfile(i <= 0 ? "" : _store.Profiles[i - 1].Id);
+        };
         Refill();
     }
 
@@ -143,6 +156,7 @@ class HotkeysPage : UserControl
         {
             ActionKind.Open => a.Target,
             ActionKind.PasteText => "@clip",
+            ActionKind.PasteImage => string.IsNullOrWhiteSpace(a.Target) ? "@clip" : a.Target,
             ActionKind.System => "@sys",
             ActionKind.Media => "@media",
             _ => "@other"
@@ -166,6 +180,13 @@ class HotkeysPage : UserControl
 
     bool _filling;
 
+    // Ctrl+F jumps to the search box
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.F)) { _search.Focus(); _search.SelectAll(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     public void Refill()
     {
         if (_filling) return;   // resetting the category box fires its change event
@@ -180,6 +201,10 @@ class HotkeysPage : UserControl
         var curCat = _cat.SelectedItem as string;
         _cat.BeginUpdate(); _cat.Items.Clear(); _cat.Items.Add("All categories"); foreach (var c in cats) _cat.Items.Add(c);
         _cat.SelectedItem = curCat != null && _cat.Items.Contains(curCat) ? curCat : "All categories"; _cat.EndUpdate();
+        _prof.BeginUpdate(); _prof.Items.Clear(); _prof.Items.Add("All hotkeys");
+        foreach (var p in _store.Profiles) _prof.Items.Add(p.Name);
+        _prof.Items.Add("Profiles...");
+        _prof.SelectedIndex = _store.Active == null ? 0 : _store.Profiles.IndexOf(_store.Active) + 1; _prof.EndUpdate();
 
         _list.BeginUpdate();
         _list.Items.Clear(); _list.Groups.Clear();
@@ -190,15 +215,15 @@ class HotkeysPage : UserControl
         foreach (var h in _store.Hotkeys)   // your own order (drag or Up/Down to change it)
         {
             _mgr.Status.TryGetValue(h.Id, out var st); st ??= "";
-            if (st == "") working++; else if (st != "Off" && st != "No key" && st != "Paused") problems++;
+            if (st == "") working++; else if (st is not ("Off" or "No key" or "Paused" or "Not in this profile")) problems++;
             if (_cat.SelectedIndex > 0 && !string.Equals(h.Category, (string)_cat.SelectedItem, StringComparison.OrdinalIgnoreCase)) continue;
             var does = string.Join(", then ", h.Actions.Select(a => a.Summary()));
-            if (q != "" && !(h.DisplayName + " " + h.Combo + " " + does + " " + h.Description).Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!Match.Hit(q, h.DisplayName, h.Combo + " " + does + " " + h.Description + " " + h.Category)) continue;
             var it = new ListViewItem(h.DisplayName, IconFor(h)) { Tag = h.Id, UseItemStyleForSubItems = false, ToolTipText = h.Description };
             it.SubItems.Add(h.Combo == "" ? "—" : h.Combo);
             it.SubItems.Add(does);
             var stItem = it.SubItems.Add(st == "" ? "On" : st);
-            stItem.ForeColor = st == "" ? Theme.Good : (st is "Off" or "No key" or "Paused") ? Theme.Dim : st.StartsWith("Heads-up") ? Theme.Warn : Theme.Bad;
+            stItem.ForeColor = st == "" ? Theme.Good : (st is "Off" or "No key" or "Paused" or "Not in this profile") ? Theme.Dim : st.StartsWith("Heads-up") ? Theme.Warn : Theme.Bad;
             if (st.StartsWith("Heads-up")) it.ToolTipText = KeyNames.Warn(h.Mods, h.Key).text + (string.IsNullOrEmpty(h.Description) ? "" : "\n" + h.Description);
             foreach (ListViewItem.ListViewSubItem si in it.SubItems) si.BackColor = Theme.Box;
             it.SubItems[0].ForeColor = it.SubItems[1].ForeColor = it.SubItems[2].ForeColor = Theme.Fore;
@@ -210,8 +235,15 @@ class HotkeysPage : UserControl
         _list.ShowItemToolTips = true;
         _list.EndUpdate();
         _pause.Text = _store.Paused ? "Resume all" : "Pause all";
-        _summary.Text = $"{_store.Hotkeys.Count} hotkeys · {working} working" + (problems > 0 ? $" · {problems} need attention" : "") + (_store.Paused ? " · ALL PAUSED" : "")
+        _summary.Text = $"{_store.Hotkeys.Count} hotkeys · {working} working" + (problems > 0 ? $" · {problems} need attention" : "") + (_store.Paused ? " · ALL PAUSED" : "") + (_store.Active is { } ap ? $" · profile: {ap.Name}" : "")
                         + (shown != _store.Hotkeys.Count ? $" · showing {shown}" : "");
+    }
+
+    /// <summary>Switch profile ("" = all hotkeys on).</summary>
+    public void SetProfile(string id)
+    {
+        _store.ActiveProfile = _store.Profiles.Any(p => p.Id == id) ? id : "";
+        _changed(); Refill();
     }
 
     /// <summary>New hotkey that already knows what it does; you just pick the keys.</summary>

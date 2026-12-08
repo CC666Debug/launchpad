@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace LaunchPad;
 
-public enum ActionKind { Open, PasteText, System, Media, MouseClick, Wait, Workspace }
+public enum ActionKind { Open, PasteText, System, Media, MouseClick, Wait, Workspace, PasteImage, Profile }
 
 public enum SysCmd
 {
@@ -38,11 +38,13 @@ public class HotAction
     public int Ms { get; set; } = 500;
     // Workspace
     public string WorkspaceId { get; set; } = "";
+    // Profile ("" = all hotkeys)
+    public string ProfileId { get; set; } = "";
 
     public HotAction Clone() => JsonSerializer.Deserialize<HotAction>(JsonSerializer.Serialize(this));
 
     [JsonIgnore]
-    public bool NeedsSetup => (Kind == ActionKind.System && System == SysCmd.Unknown) || (Kind == ActionKind.Open && string.IsNullOrWhiteSpace(Target));
+    public bool NeedsSetup => (Kind == ActionKind.System && System == SysCmd.Unknown) || (Kind is ActionKind.Open or ActionKind.PasteImage && string.IsNullOrWhiteSpace(Target));
 
     public string Summary() => Kind switch
     {
@@ -53,6 +55,8 @@ public class HotAction
         ActionKind.Media => "Music: " + Words(Media.ToString()),
         ActionKind.MouseClick => $"{Button} click at {X}, {Y}",
         ActionKind.Wait => $"Wait {Ms} ms",
+        ActionKind.PasteImage => string.IsNullOrWhiteSpace(Target) ? "Needs setup (no picture yet)" : (PasteNow ? "Paste picture " : "Copy picture ") + Pretty(Target),
+        ActionKind.Profile => "Switch to profile " + (ProfileId == "" ? "All hotkeys" : Runner.Store?.Profiles.FirstOrDefault(p => p.Id == ProfileId)?.Name ?? "(deleted)"),
         ActionKind.Workspace => "Open workspace " + (Runner.Store?.Workspaces.FirstOrDefault(w => w.Id == WorkspaceId)?.Name ?? "(deleted)"),
         _ => Kind.ToString()
     };
@@ -105,6 +109,14 @@ public class HotkeyStore
     public List<Snippet> Snippets { get; set; } = new();
     public bool SnippetsOn { get; set; } = true;
     public SearchSettings Search { get; set; } = new();
+    public List<Profile> Profiles { get; set; } = new();
+    public string ActiveProfile { get; set; } = "";   // "" = every hotkey is on
+
+    [JsonIgnore] public Profile Active => Profiles.FirstOrDefault(p => p.Id == ActiveProfile);
+
+    /// <summary>Is this hotkey part of the profile that's on? Hotkeys that switch profiles always are.</summary>
+    public bool InProfile(Hotkey h) => Active is not { } p || h.Actions.Any(a => a.Kind == ActionKind.Profile)
+        || p.Categories.Contains(h.Category ?? "General", StringComparer.OrdinalIgnoreCase);
 
     static readonly JsonSerializerOptions Opts = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
@@ -148,6 +160,7 @@ public class HotkeyStore
     public void RenameCategory(string from, string to)
     {
         foreach (var h in Hotkeys) if (string.Equals(h.Category, from, StringComparison.OrdinalIgnoreCase)) h.Category = to;
+        foreach (var p in Profiles) p.Categories = p.Categories.Select(c => string.Equals(c, from, StringComparison.OrdinalIgnoreCase) ? to : c).ToList();
         var keep = AllCategories();
         Categories = keep.Select(c => string.Equals(c, from, StringComparison.OrdinalIgnoreCase) ? to : c)
                          .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -178,6 +191,14 @@ public class Workspace
     public List<WinItem> Items { get; set; } = new();
 }
 
+/// <summary>A set of categories that are on together (e.g. "Work", "Gaming"); everything else waits.</summary>
+public class Profile
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "";
+    public List<string> Categories { get; set; } = new();
+}
+
 public class Snippet
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -185,6 +206,8 @@ public class Snippet
     public string Name { get; set; } = "";
     public string Text { get; set; } = "";
     public bool Enabled { get; set; } = true;
+    public bool AfterSpace { get; set; }   // only swap once you press Space, Enter or Tab after the code
+    public bool AnyCase { get; set; }      // ;SIG and ;Sig work too
 }
 
 public class SearchSettings
@@ -201,6 +224,7 @@ public class SearchSettings
     public bool Web { get; set; } = true;
     public bool Files { get; set; } = true;   // files and folders from the Everything app
     public int FileCount { get; set; } = 8;
+    public bool RememberLast { get; set; } = true;   // open with what you searched last time (selected, so typing replaces it)
     public string WebUrl { get; set; } = "https://www.google.com/search?q=";
     public Dictionary<string, int> Uses { get; set; } = new();   // what you pick most comes first
 }

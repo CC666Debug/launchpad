@@ -39,20 +39,37 @@ sealed class SnippetEngine : IDisposable
         if (n >= 0 && (w == 0x100 || w == 0x104))   // key down
         {
             var k = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(l);
-            if (k.dwExtraInfo != Native.OurMark) OnKey(k);
+            if (k.dwExtraInfo != Native.OurMark && OnKey(k)) return (IntPtr)1;   // swallowed: the space/Enter/Tab that finished a code
         }
         return Native.CallNextHookEx(_hook, n, w, l);
     }
 
-    void OnKey(Native.KBDLLHOOKSTRUCT k)
+    static StringComparison Cmp(Snippet s) => s.AnyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary>True = keep this key from reaching the program.</summary>
+    bool OnKey(Native.KBDLLHOOKSTRUCT k)
     {
         var fg = Native.GetForegroundWindow();
         if (fg != _lastWindow) { _buf.Clear(); _lastWindow = fg; }
         uint vk = k.vkCode;
-        if (vk is 0x10 or 0x11 or 0x12 or 0xA0 or 0xA1 or 0xA2 or 0xA3 or 0xA4 or 0xA5 or 0x14 or 0x5B or 0x5C) return; // modifiers alone
-        if (vk == 0x08) { if (_buf.Length > 0) _buf.Length--; return; }                                          // Backspace
+        if (vk is 0x10 or 0x11 or 0x12 or 0xA0 or 0xA1 or 0xA2 or 0xA3 or 0xA4 or 0xA5 or 0x14 or 0x5B or 0x5C) return false; // modifiers alone
+        if (vk == 0x08) { if (_buf.Length > 0) _buf.Length--; return false; }                                          // Backspace
         bool ctrl = Down(0x11), alt = Down(0x12);
-        if ((ctrl && !alt) || Down(0x5B) || Down(0x5C)) { _buf.Clear(); return; }                                // shortcuts
+        if ((ctrl && !alt) || Down(0x5B) || Down(0x5C)) { _buf.Clear(); return false; }                                // shortcuts
+        // Space / Enter / Tab right after a "wait for space" code: swap it, then put that key back after the text
+        if (vk is 0x20 or 0x0D or 0x09 && !alt && _buf.Length > 0)
+        {
+            var before = _buf.ToString();
+            var done = _store.Snippets.Where(s => s.Enabled && s.AfterSpace && s.Abbrev.Length > 0 && before.EndsWith(s.Abbrev, Cmp(s)))
+                                      .OrderByDescending(s => s.Abbrev.Length).FirstOrDefault();
+            if (done != null)
+            {
+                _buf.Clear();
+                var tail = vk == 0x20 ? " " : vk == 0x0D ? "\n" : "\t";
+                _ui.BeginInvoke(async () => { await Task.Delay(30); await Expand(done.Abbrev.Length, done.Text, tail); });
+                return true;
+            }
+        }
         // what character does this key make (respecting Shift, Caps Lock, AltGr, keyboard layout)?
         var state = new byte[256];
         if (Down(0x10)) state[0x10] = 0x80;
@@ -63,18 +80,19 @@ sealed class SnippetEngine : IDisposable
         var layout = Native.GetKeyboardLayout(GetThread(fg));
         var sb = new StringBuilder(8);
         int r = Native.ToUnicodeEx(vk, k.scanCode, state, sb, sb.Capacity, 0x4, layout);   // 0x4 = don't disturb dead keys
-        if (r <= 0) { _buf.Clear(); return; }   // arrows, Enter, Esc, F-keys...
+        if (r <= 0) { _buf.Clear(); return false; }   // arrows, Enter, Esc, F-keys...
         var ch = sb.ToString(0, r);
-        if (ch.Any(char.IsControl)) { _buf.Clear(); return; }
+        if (ch.Any(char.IsControl)) { _buf.Clear(); return false; }
         _buf.Append(ch);
         if (_buf.Length > 64) _buf.Remove(0, _buf.Length - 64);
         var typed = _buf.ToString();
-        var hit = _store.Snippets.Where(s => s.Enabled && s.Abbrev.Length > 0 && typed.EndsWith(s.Abbrev, StringComparison.Ordinal))
+        var hit = _store.Snippets.Where(s => s.Enabled && !s.AfterSpace && s.Abbrev.Length > 0 && typed.EndsWith(s.Abbrev, Cmp(s)))
                                  .OrderByDescending(s => s.Abbrev.Length).FirstOrDefault();
-        if (hit == null) return;
+        if (hit == null) return false;
         _buf.Clear();
         // do it after this key has finished going through
         _ui.BeginInvoke(async () => { await Task.Delay(30); await Expand(hit.Abbrev.Length, hit.Text); });
+        return false;
     }
 
     static uint GetThread(IntPtr h) => GetWindowThreadProcessIdRaw(h, IntPtr.Zero);
@@ -90,9 +108,9 @@ sealed class SnippetEngine : IDisposable
     }
 
     /// <summary>Erase the code, type the text. Long text goes in through the clipboard instead.</summary>
-    public static async Task Expand(int erase, string text)
+    public static async Task Expand(int erase, string text, string tail = "")
     {
-        text = Fill(text ?? "");
+        text = Fill(text ?? "") + tail;
         var keys = new List<Native.INPUT>();
         for (int i = 0; i < erase; i++) { keys.Add(Native.Key(0x08, false)); keys.Add(Native.Key(0x08, true)); }
         Native.SendKeys(keys);
@@ -126,13 +144,13 @@ class SnippetsPage : UserControl
     readonly Action _changed;
     readonly ListView _list = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = true };
     readonly CheckBox _on = new() { Text = "Snippets on", AutoSize = true, Margin = new Padding(12, 12, 3, 3) };
-    readonly TextBox _search = new() { Width = 170, PlaceholderText = "Search", Margin = new Padding(3, 8, 3, 3) };
+    readonly SearchBox _search = new() { Width = 190, Margin = new Padding(3, 8, 3, 3) };
 
     public SnippetsPage(HotkeyStore store, Action changed)
     {
         _store = store; _changed = changed; Dock = DockStyle.Fill;
         _list.Columns.Add("Type this", 140); _list.Columns.Add("Name", 200); _list.Columns.Add("Turns into", 500);
-        Theme.HookListView(_list);
+        Theme.HookListView(_list, () => _search.Text);
         _list.ClientSizeChanged += (s, e) => _list.Columns[2].Width = Math.Max(200, _list.ClientSize.Width - _list.Columns[0].Width - _list.Columns[1].Width);
 
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4) };
@@ -155,14 +173,21 @@ class SnippetsPage : UserControl
         Fill();
     }
 
+    // Ctrl+F jumps to the search box
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.F)) { _search.Focus(); _search.SelectAll(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     public void Fill()
     {
         _list.BeginUpdate(); _list.Items.Clear();
         var q = _search.Text.Trim();
         foreach (var s in _store.Snippets)
         {
-            if (q != "" && !(s.Abbrev + " " + s.Name + " " + s.Text).Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
-            var it = new ListViewItem(s.Abbrev) { Tag = s.Id, ForeColor = s.Enabled ? Theme.Fore : Theme.Dim };
+            if (!Match.Hit(q, s.Abbrev + " " + s.Name, s.Text)) continue;
+            var it = new ListViewItem(s.Abbrev + (s.AfterSpace ? "  + Space" : "")) { Tag = s.Id, ForeColor = s.Enabled ? Theme.Fore : Theme.Dim };
             it.SubItems.Add(s.Name);
             var one = s.Text.Replace("\r", "").Replace("\n", " ⏎ ");
             it.SubItems.Add(one.Length > 120 ? one[..120] + "…" : one);
@@ -215,6 +240,8 @@ class SnippetDialog : ThemedDialog
     readonly TextBox _abbr = new() { Width = 180 }, _name = new() { Dock = DockStyle.Fill };
     readonly TextBox _text = new() { Dock = DockStyle.Fill, Multiline = true, AcceptsReturn = true, AcceptsTab = true, ScrollBars = ScrollBars.Vertical };
     readonly CheckBox _on = new() { Text = "On", AutoSize = true, Checked = true, Margin = new Padding(16, 7, 3, 3) };
+    readonly CheckBox _after = new() { Text = "Wait for Space", AutoSize = true, Margin = new Padding(16, 7, 3, 3) };
+    readonly CheckBox _case = new() { Text = "Any case", AutoSize = true, Margin = new Padding(16, 7, 3, 3) };
 
     public SnippetDialog(Snippet s, HotkeyStore store) : base(s.Abbrev == "" ? "New snippet" : "Edit snippet", 600, 440)
     {
@@ -224,7 +251,10 @@ class SnippetDialog : ThemedDialog
         for (int i = 0; i < 3; i++) t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         t.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-        row.Controls.Add(_abbr); row.Controls.Add(_on);
+        row.Controls.Add(_abbr); row.Controls.Add(_on); row.Controls.Add(_after); row.Controls.Add(_case);
+        var tips = new ToolTip();
+        tips.SetToolTip(_after, "Only swap it once you press Space, Enter or Tab after the code.\nThen codes without ; work too, like \"brb\".");
+        tips.SetToolTip(_case, "Upper or lower case both work (;SIG, ;Sig, ;sig)");
         t.Controls.Add(L("Type this"), 0, 0); t.Controls.Add(row, 1, 0);
         t.Controls.Add(L("Name"), 0, 1); t.Controls.Add(_name, 1, 1);
         t.Controls.Add(new Label(), 0, 2); t.Controls.Add(new Label { Text = "Turns into:", AutoSize = true, Tag = "dim", Margin = new Padding(3, 8, 3, 2) }, 1, 2);
@@ -232,7 +262,7 @@ class SnippetDialog : ThemedDialog
         t.Controls.Add(new Label { Text = "You can use {date}, {time}, {longdate} and {clipboard} in the text.", AutoSize = true, Tag = "dim", Margin = new Padding(3, 6, 3, 3) }, 0, 4);
         t.SetColumnSpan(t.GetControlFromPosition(0, 4), 2);
         Controls.Add(t); t.BringToFront();
-        _abbr.Text = s.Abbrev == "" ? ";" : s.Abbrev; _name.Text = s.Name; _text.Text = (s.Text ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n"); _on.Checked = s.Enabled;
+        _abbr.Text = s.Abbrev == "" ? ";" : s.Abbrev; _name.Text = s.Name; _text.Text = (s.Text ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n"); _on.Checked = s.Enabled; _after.Checked = s.AfterSpace; _case.Checked = s.AnyCase;
         Shown += (o, e) => { _abbr.Focus(); _abbr.SelectionStart = _abbr.Text.Length; };
     }
 
@@ -241,9 +271,9 @@ class SnippetDialog : ThemedDialog
         var a = _abbr.Text.Trim();
         if (a.Length < 2) { MessageBox.Show(this, "Make the code at least 2 characters, like ;sig", "LaunchPad"); return false; }
         if (a.Any(char.IsWhiteSpace)) { MessageBox.Show(this, "No spaces in the code.", "LaunchPad"); return false; }
-        if (_store.Snippets.Any(x => x.Id != _s.Id && x.Abbrev == a)) { MessageBox.Show(this, "Another snippet already uses that code.", "LaunchPad"); return false; }
+        if (_store.Snippets.Any(x => x.Id != _s.Id && string.Equals(x.Abbrev, a, _case.Checked || x.AnyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))) { MessageBox.Show(this, "Another snippet already uses that code.", "LaunchPad"); return false; }
         if (_text.Text == "") { MessageBox.Show(this, "Type what it should turn into.", "LaunchPad"); return false; }
-        _s.Abbrev = a; _s.Name = _name.Text.Trim(); _s.Text = _text.Text.Replace("\r\n", "\n"); _s.Enabled = _on.Checked;
+        _s.Abbrev = a; _s.Name = _name.Text.Trim(); _s.Text = _text.Text.Replace("\r\n", "\n"); _s.Enabled = _on.Checked; _s.AfterSpace = _after.Checked; _s.AnyCase = _case.Checked;
         return true;
     }
 }

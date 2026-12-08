@@ -24,6 +24,8 @@ static class Runner
         {
             case ActionKind.Open: Open(a); break;
             case ActionKind.PasteText: await Paste(a); break;
+            case ActionKind.PasteImage: await PasteImage(a); break;
+            case ActionKind.Profile: SwitchProfile?.Invoke(a.ProfileId); break;
             case ActionKind.System: Sys(a.System); break;
             case ActionKind.Media: Media(a.Media); break;
             case ActionKind.MouseClick: await Click(a); break;
@@ -107,6 +109,24 @@ static class Runner
             if (mods.All(k => (Native.GetAsyncKeyState(k) & 0x8000) == 0)) return;
             await Task.Delay(20);
         }
+    }
+
+    public static Action<string> SwitchProfile;   // set by the main window
+
+    static async Task PasteImage(HotAction a)
+    {
+        var f = Environment.ExpandEnvironmentVariables(a.Target ?? "").Trim().Trim('"');
+        if (!File.Exists(f)) throw new FileNotFoundException("Can't find the picture " + f);
+        string old = null;
+        try { if (Clipboard.ContainsText()) old = Clipboard.GetText(); } catch { }
+        using (var img = Image.FromFile(f)) Clipboard.SetImage(new Bitmap(img));
+        if (!a.PasteNow) { Tray.Tip("LaunchPad", "Picture copied — ready to paste.", false); return; }
+        await WaitForKeysUp();
+        Native.keybd_event(0x11, 0, 0, UIntPtr.Zero);
+        Native.Tap(0x56);
+        Native.keybd_event(0x11, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        await Task.Delay(600);
+        try { if (old != null) Clipboard.SetText(old); } catch { }
     }
 
     static async Task Paste(HotAction a)

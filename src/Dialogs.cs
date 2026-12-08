@@ -196,6 +196,12 @@ class ActionEditor : ThemedDialog
     readonly ComboBox _btn = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
     // workspace
     readonly ComboBox _ws = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    // picture
+    readonly TextBox _pic = new() { Dock = DockStyle.Fill, AllowDrop = true };
+    readonly PictureBox _picView = new() { Size = new Size(220, 140), SizeMode = PictureBoxSizeMode.Zoom, BorderStyle = BorderStyle.FixedSingle };
+    readonly CheckBox _picNow = new() { Text = "Paste it right away (otherwise just copy it)", AutoSize = true };
+    // profile
+    readonly ComboBox _prof = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
     // wait
     readonly NumericUpDown _ms = new() { Minimum = 0, Maximum = 60000, Increment = 100, Width = 110 };
 
@@ -204,6 +210,7 @@ class ActionEditor : ThemedDialog
         (ActionKind.Open, "Open a program, file, folder or website"), (ActionKind.PasteText, "Paste saved text"),
         (ActionKind.System, "Windows command"), (ActionKind.Media, "Music / volume"),
         (ActionKind.MouseClick, "Mouse click"), (ActionKind.Wait, "Wait a moment"), (ActionKind.Workspace, "Open a workspace"),
+        (ActionKind.PasteImage, "Paste a picture"), (ActionKind.Profile, "Switch hotkey profile"),
     };
 
     public ActionEditor(HotAction a) : base("What should it do?", 620, 380)
@@ -223,11 +230,31 @@ class ActionEditor : ThemedDialog
         _x.Value = a.X; _y.Value = a.Y; _btn.SelectedItem = a.Button ?? "Left"; _ms.Value = Math.Clamp(a.Ms, 0, 60000);
         foreach (var w in Runner.Store?.Workspaces ?? new()) _ws.Items.Add(w.Name);
         _ws.SelectedIndex = Runner.Store?.Workspaces.FindIndex(w => w.Id == a.WorkspaceId) ?? -1;
+        _prof.Items.Add("All hotkeys (no profile)");
+        foreach (var p in Runner.Store?.Profiles ?? new()) _prof.Items.Add(p.Name);
+        _prof.SelectedIndex = a.ProfileId == "" ? 0 : (Runner.Store?.Profiles.FindIndex(p => p.Id == a.ProfileId) ?? -2) + 1;
+        if (a.Kind == ActionKind.PasteImage) _pic.Text = a.Target;
+        _picNow.Checked = a.PasteNow;
+        _pic.TextChanged += (s, e) => ShowPic();
+        _pic.DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
+        _pic.DragDrop += (s, e) => _pic.Text = ((string[])e.Data.GetData(DataFormats.FileDrop))[0];
+        ShowPic();
         _target.DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
         _target.DragDrop += (s, e) => _target.Text = ((string[])e.Data.GetData(DataFormats.FileDrop))[0];
 
         _kind.SelectedIndexChanged += (s, e) => Build();
         _kind.SelectedIndex = Array.FindIndex(Kinds, k => k.k == a.Kind);
+    }
+
+    void ShowPic()
+    {
+        var old = _picView.Image; _picView.Image = null; old?.Dispose();
+        try
+        {
+            var f = Environment.ExpandEnvironmentVariables(_pic.Text.Trim().Trim('"'));
+            if (File.Exists(f)) using (var img = Image.FromFile(f)) _picView.Image = new Bitmap(img);
+        }
+        catch { }
     }
 
     TableLayoutPanel Grid()
@@ -294,6 +321,20 @@ class ActionEditor : ThemedDialog
                 t.Controls.Add(L("Button"), 0, 1); t.Controls.Add(_btn, 1, 1);
                 break;
             }
+            case ActionKind.PasteImage:
+            {
+                var browse = Theme.MakeButton("Picture...", 90);
+                browse.Click += (s, e) => { using var d = new OpenFileDialog { Filter = "Pictures|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff|Anything|*.*" }; if (d.ShowDialog(this) == DialogResult.OK) _pic.Text = d.FileName; };
+                t.Controls.Add(L("Picture"), 0, 0); t.Controls.Add(_pic, 1, 0); t.Controls.Add(browse, 2, 0);
+                t.Controls.Add(new Label(), 0, 1); t.Controls.Add(_picView, 1, 1);
+                t.Controls.Add(new Label(), 0, 2); t.Controls.Add(_picNow, 1, 2);
+                t.Controls.Add(new Label { Text = "Works anywhere pictures can be pasted: chats, emails, Paint, Word… Drag a picture onto the box too.", AutoSize = true, Tag = "dim", Margin = new Padding(3, 8, 3, 3) }, 1, 3);
+                break;
+            }
+            case ActionKind.Profile:
+                t.Controls.Add(L("Switch to"), 0, 0); t.Controls.Add(_prof, 1, 0);
+                t.Controls.Add(new Label { Text = "Profiles turn whole categories on and off. Make them with Profiles... on the Hotkeys tab.\nHotkeys that switch profiles always stay on.", AutoSize = true, Tag = "dim", Margin = new Padding(3, 10, 3, 3) }, 1, 1);
+                break;
             case ActionKind.Workspace:
                 t.Controls.Add(L("Workspace"), 0, 0); t.Controls.Add(_ws, 1, 0);
                 if (_ws.Items.Count == 0)
@@ -316,9 +357,12 @@ class ActionEditor : ThemedDialog
         if (kind == ActionKind.System && _sys.SelectedIndex < 0) { MessageBox.Show(this, "Pick a command.", "LaunchPad"); return false; }
         if (kind == ActionKind.Workspace && _ws.SelectedIndex < 0) { MessageBox.Show(this, "Pick a workspace.", "LaunchPad"); return false; }
         if (kind == ActionKind.Workspace) _a.WorkspaceId = Runner.Store.Workspaces[_ws.SelectedIndex].Id;
+        if (kind == ActionKind.PasteImage && !File.Exists(Environment.ExpandEnvironmentVariables(_pic.Text.Trim().Trim('"')))) { MessageBox.Show(this, "Pick a picture.", "LaunchPad"); return false; }
+        if (kind == ActionKind.Profile && _prof.SelectedIndex < 0) { MessageBox.Show(this, "Pick a profile.", "LaunchPad"); return false; }
+        if (kind == ActionKind.Profile) _a.ProfileId = _prof.SelectedIndex == 0 ? "" : Runner.Store.Profiles[_prof.SelectedIndex - 1].Id;
         _a.Kind = kind;
-        _a.Target = _target.Text.Trim(); _a.Arguments = _args.Text.Trim(); _a.StartIn = _startIn.Text.Trim(); _a.BringToFront = _front.Checked;
-        _a.Text = _text.Text; _a.PasteNow = _pasteNow.Checked;
+        _a.Target = kind == ActionKind.PasteImage ? _pic.Text.Trim().Trim('"') : _target.Text.Trim(); _a.Arguments = _args.Text.Trim(); _a.StartIn = _startIn.Text.Trim(); _a.BringToFront = _front.Checked;
+        _a.Text = _text.Text; _a.PasteNow = kind == ActionKind.PasteImage ? _picNow.Checked : _pasteNow.Checked;
         if (_sys.SelectedIndex >= 0) { _a.System = (SysCmd)_sys.SelectedIndex; }
         _a.Media = (MediaCmd)Math.Max(0, _media.SelectedIndex);
         _a.X = (int)_x.Value; _a.Y = (int)_y.Value; _a.Button = _btn.SelectedItem as string ?? "Left"; _a.Ms = (int)_ms.Value;

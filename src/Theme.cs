@@ -157,7 +157,7 @@ static class Theme
     }
 
     /// <summary>Owner-draw a ListView's column header so it follows the theme.</summary>
-    public static void HookListView(ListView lv)
+    public static void HookListView(ListView lv, Func<string> search = null)
     {
         lv.OwnerDraw = true;
         // no flicker when the list is filled or scrolled (DoubleBuffered is protected, so set it the long way)
@@ -195,7 +195,7 @@ static class Theme
             }
             var fg = sel ? Fore : (e.Item.UseItemStyleForSubItems ? e.Item.ForeColor : e.SubItem.ForeColor);
             if (sel && col == lv.Columns.Count - 1 && e.SubItem.ForeColor != Fore && !e.Item.UseItemStyleForSubItems) fg = e.SubItem.ForeColor; // keep status colors
-            TextRenderer.DrawText(g, e.SubItem.Text, lv.Font, new Rectangle(x, r.Y, r.Right - x - 2, r.Height), fg,
+            Highlight.Draw(g, e.SubItem.Text, lv.Font, new Rectangle(x, r.Y, r.Right - x - 2, r.Height), fg, search?.Invoke(),
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
         lv.GotFocus += (s, e) => lv.Invalidate();
