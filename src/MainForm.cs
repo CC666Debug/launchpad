@@ -16,6 +16,7 @@ class MainForm : Form
     readonly NotifyIcon _tray = new();
     readonly ToolStripMenuItem _miPause = new("Pause all hotkeys"), _miSnip = new("Snippets on"), _miStartup = new("Start with Windows");
     readonly System.Windows.Forms.Timer _retry = new() { Interval = 10000 };
+    readonly System.Windows.Forms.Timer _backupTimer = new() { Interval = 3600000 };
     bool _quitting, _toldTray;
 
     // default tab order (you can drag them around; the order is remembered)
@@ -123,6 +124,12 @@ class MainForm : Form
         // keys another app was holding (e.g. Keyboard Launchpad): try again now and then
         _retry.Tick += (s, e) => { if (_mgr.AnyBlocked) { _mgr.Apply(_store); _hotkeys.Refill(); _search.ShowStatus(); } };
         _retry.Start();
+
+        // automatic backup: a couple of minutes after start, then checked every hour (once a day, only if something changed)
+        var firstBackup = new System.Windows.Forms.Timer { Interval = 120000 };
+        firstBackup.Tick += async (s, e) => { firstBackup.Stop(); await Backup.AutoIfDue(); _backupTimer.Start(); };
+        _backupTimer.Tick += async (s, e) => await Backup.AutoIfDue();
+        firstBackup.Start();
 
         if (startHidden) { WindowState = FormWindowState.Minimized; ShowInTaskbar = false; _toldTray = true; }
         Load += (s, e) => { if (startHidden) Hide(); };

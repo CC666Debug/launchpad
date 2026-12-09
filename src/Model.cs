@@ -132,6 +132,9 @@ public class HotkeyStore
     /// <summary>Tidy old Keyboard Launchpad leftovers.</summary>
     public void Fixups()
     {
+        // pictures picked before 2.6.1 get a copy in LaunchPad\Pictures, so backups have them
+        foreach (var a in Hotkeys.SelectMany(h => h.Actions).Where(a => a.Kind == ActionKind.PasteImage && !string.IsNullOrWhiteSpace(a.Target)))
+            try { a.Target = Backup.KeepPicture(a.Target); } catch { }
         foreach (var a in Hotkeys.SelectMany(h => h.Actions).Where(a => a.Kind == ActionKind.Open))
         {
             // some Chrome app hotkeys had chrome_proxy.exe's path stuck at the front of the arguments

@@ -32,7 +32,7 @@ class HotkeysPage : UserControl
 
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4), WrapContents = true };
         var add = Theme.MakeButton("Add", 60); var edit = Theme.MakeButton("Edit", 60); var del = Theme.MakeButton("Delete", 70);
-        var cats = Theme.MakeButton("Categories...", 110); var sheet = Theme.MakeButton("Cheat sheet", 100); var imp = Theme.MakeButton("Import...", 85); var exp = Theme.MakeButton("Export...", 85);
+        var cats = Theme.MakeButton("Categories...", 110); var sheet = Theme.MakeButton("Cheat sheet", 100); var imp = Theme.MakeButton("Import...", 85); var exp = Theme.MakeButton("Backups...", 90);
         var up = Theme.MakeButton("Up", 50); var down = Theme.MakeButton("Down", 60);
         bar.Controls.AddRange(new Control[] { _search, _cat, _prof, add, edit, del, up, down, cats, sheet, imp, exp, _pause });
         up.Click += (s, e) => MoveSel(-1);
@@ -83,7 +83,12 @@ class HotkeysPage : UserControl
         cats.Click += (s, e) => { using var d = new CategoriesDialog(_store); d.ShowDialog(this); _changed(); Refill(); };
         sheet.Click += (s, e) => CheatSheet.Open(_store);
         imp.Click += (s, e) => ImportAny();
-        exp.Click += (s, e) => ExportAny();
+        exp.Click += (s, e) =>
+        {
+            using var d = new BackupDialog();
+            d.ShowDialog(this);
+            if (d.Restored) Restart?.Invoke();
+        };
         _pause.Click += (s, e) => { _store.Paused = !_store.Paused; _changed(); Refill(); };
         _list.DoubleClick += (s, e) => EditSelected();
         _list.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) DeleteSelected(); if (e.KeyCode == Keys.Enter) EditSelected(); };
@@ -321,14 +326,6 @@ class HotkeysPage : UserControl
     }
 
     public Action Restart;
-
-    void ExportAny()
-    {
-        using var dlg = new SaveFileDialog { Filter = Backup.Filter, InitialDirectory = Paths.Desktop, FileName = $"LaunchPad backup {DateTime.Now:yyyy-MM-dd}.lpbackup" };
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        try { Backup.Export(dlg.FileName); MessageBox.Show(this, "Saved:\n" + dlg.FileName + "\n\nIt has your hotkeys, settings and all your launchers.", "LaunchPad"); }
-        catch (Exception ex) { MessageBox.Show(this, "Couldn't export: " + ex.Message, "LaunchPad"); }
-    }
 
     /// <summary>
     /// Bring in Keyboard Launchpad hotkeys. Ones already here (same name, or same keys when unnamed) get

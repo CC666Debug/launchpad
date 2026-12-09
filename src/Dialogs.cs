@@ -361,7 +361,7 @@ class ActionEditor : ThemedDialog
         if (kind == ActionKind.Profile && _prof.SelectedIndex < 0) { MessageBox.Show(this, "Pick a profile.", "LaunchPad"); return false; }
         if (kind == ActionKind.Profile) _a.ProfileId = _prof.SelectedIndex == 0 ? "" : Runner.Store.Profiles[_prof.SelectedIndex - 1].Id;
         _a.Kind = kind;
-        _a.Target = kind == ActionKind.PasteImage ? _pic.Text.Trim().Trim('"') : _target.Text.Trim(); _a.Arguments = _args.Text.Trim(); _a.StartIn = _startIn.Text.Trim(); _a.BringToFront = _front.Checked;
+        _a.Target = kind == ActionKind.PasteImage ? Backup.KeepPicture(_pic.Text) : _target.Text.Trim(); _a.Arguments = _args.Text.Trim(); _a.StartIn = _startIn.Text.Trim(); _a.BringToFront = _front.Checked;
         _a.Text = _text.Text; _a.PasteNow = kind == ActionKind.PasteImage ? _picNow.Checked : _pasteNow.Checked;
         if (_sys.SelectedIndex >= 0) { _a.System = (SysCmd)_sys.SelectedIndex; }
         _a.Media = (MediaCmd)Math.Max(0, _media.SelectedIndex);
