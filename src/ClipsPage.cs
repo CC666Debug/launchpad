@@ -30,8 +30,8 @@ class ClipsPage : UserControl
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4), WrapContents = true };
         var open = Theme.MakeButton("Open pop-up", 110); var star = Theme.MakeButton("Star", 60); var edit = Theme.MakeButton("Edit", 60);
         var del = Theme.MakeButton("Delete", 70); var clear = Theme.MakeButton("Clear history...", 130); var settings = Theme.MakeButton("Settings...", 100);
-        var import = Theme.MakeButton("Import...", 90); var toSnip = Theme.MakeButton("Make snippet...", 120);
-        bar.Controls.AddRange(new Control[] { _search, open, star, edit, toSnip, del, clear, import, settings, _status });
+        var import = Theme.MakeButton("Import...", 90); var export = Theme.MakeButton("Export...", 90); var toSnip = Theme.MakeButton("Make snippet...", 120);
+        bar.Controls.AddRange(new Control[] { _search, open, star, edit, toSnip, del, clear, import, export, settings, _status });
         var hint = new Label { Dock = DockStyle.Bottom, Height = 26, Padding = new Padding(8, 4, 8, 0), Tag = "dim",
             Text = "Everything you copy is kept here. Press the pop-up keys anywhere, type to find it, Enter pastes it. Starred clips are kept forever." };
         Controls.Add(_list); Controls.Add(bar); Controls.Add(hint);
@@ -51,6 +51,7 @@ class ClipsPage : UserControl
         };
         settings.Click += (s, e) => { using var d = new ClipSettingsDialog(_store); if (d.ShowDialog(this) == DialogResult.OK) { _changed(); ClipStore.Trim(); ClipStore.SaveSoon(); ShowStatus(); Fill(); } };
         import.Click += (s, e) => Import();
+        export.Click += (s, e) => Export();
         toSnip.Click += (s, e) => MakeSnippet();
         _search.TextChanged += (s, e) => Fill();
         ClipStore.Changed += () => { if (IsHandleCreated && Visible) BeginInvoke(Fill); };
@@ -117,8 +118,48 @@ class ClipsPage : UserControl
         var cp = ClipImport.ClipboardPlusFolder(); var dt = ClipImport.DittoDb();
         m.Items.Add("From Clipboard+ (ShellToys)" + (cp == null ? "  (not found)" : ""), null, async (o, a) => await Run(() => ClipImport.FromClipboardPlus(cp), "Clipboard+")).Enabled = cp != null;
         m.Items.Add("From Ditto" + (dt == null ? "  (not found)" : ""), null, async (o, a) => await Run(() => ClipImport.FromDitto(dt), "Ditto")).Enabled = dt != null;
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("From a LaunchPad export file (another PC)...", null, async (o, a) => await ImportFile());
         Theme.Menu(m);
         m.Show(Cursor.Position);
+    }
+
+    /// <summary>Save everything into one password-locked file, to take to another PC.</summary>
+    async void Export()
+    {
+        if (ClipStore.Items.Count == 0) { MessageBox.Show(this, "There are no clips to export.", "LaunchPad"); return; }
+        string pw;
+        using (var d = new ClipPasswordDialog(true)) { if (d.ShowDialog(this) != DialogResult.OK) return; pw = d.Password; }
+        using var f = new SaveFileDialog { Filter = "LaunchPad clipboard export (*.lpclips)|*.lpclips", FileName = "LaunchPad clipboard " + DateTime.Now.ToString("yyyy-MM-dd") + ClipTransfer.Ext };
+        if (f.ShowDialog(this) != DialogResult.OK) return;
+        Cursor = Cursors.WaitCursor; _status.Text = "Exporting…";
+        try
+        {
+            int n = await Task.Run(() => ClipTransfer.Export(f.FileName, pw));
+            MessageBox.Show(this, $"Saved {n} clips to:\n{f.FileName}\n\nOn the other PC: Clipboard tab → Import... → From a LaunchPad export file, then type the password.", "LaunchPad");
+        }
+        catch (Exception ex) { MessageBox.Show(this, "Couldn't export: " + ex.Message, "LaunchPad"); }
+        finally { Cursor = Cursors.Default; ShowStatus(); }
+    }
+
+    async Task ImportFile()
+    {
+        using var f = new OpenFileDialog { Filter = "LaunchPad clipboard export (*.lpclips)|*.lpclips" };
+        if (f.ShowDialog(this) != DialogResult.OK) return;
+        while (true)
+        {
+            string pw;
+            using (var d = new ClipPasswordDialog(false)) { if (d.ShowDialog(this) != DialogResult.OK) return; pw = d.Password; }
+            Cursor = Cursors.WaitCursor; _status.Text = "Opening…";
+            (int added, int same) r;
+            try { r = await Task.Run(() => ClipTransfer.Import(f.FileName, pw)); }
+            catch (Exception ex) { Cursor = Cursors.Default; ShowStatus(); MessageBox.Show(this, "Couldn't import: " + ex.Message, "LaunchPad"); return; }
+            Cursor = Cursors.Default;
+            if (r.added < 0) { ShowStatus(); if (MessageBox.Show(this, "That password doesn't open this file. Try again?", "LaunchPad", MessageBoxButtons.YesNo) == DialogResult.Yes) continue; return; }
+            ClipStore.Sort(); ClipStore.Trim(); ClipStore.SaveNow(); Fill();
+            MessageBox.Show(this, $"Brought in {r.added} clips." + (r.same > 0 ? $"\n{r.same} you already had were skipped." : ""), "LaunchPad");
+            return;
+        }
     }
 
     async Task Run(Func<(int added, int same)> job, string from)

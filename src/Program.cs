@@ -138,6 +138,20 @@ static class Program
             log.AppendLine("picture files locked: " + Directory.GetFiles(Path.Combine(scratch, "data")).All(f => Dpapi.IsLocked(File.ReadAllBytes(f))));
             ClipStore.Items = new(); ClipStore.Load();
             log.AppendLine($"opens again after locking: {ClipStore.Items.Count} clips, picture shows: {ClipStore.Items.Where(c => c.Kind == ClipKind.Image).Take(3).All(c => ClipStore.Picture(c, true) != null)}");
+            // moving to another PC: export with a password, import into an empty history
+            var exp = Path.Combine(Paths.Root, "build", "cliptest-export" + ClipTransfer.Ext);
+            int exported = ClipTransfer.Export(exp, "test-password-1");
+            var expBytes = File.ReadAllBytes(exp);
+            log.AppendLine($"export: {exported} clips, {expBytes.Length / 1024} KB, test words readable: " + (System.Text.Encoding.UTF8.GetString(expBytes).Contains("clip test") ? "YES (bad)" : "no"));
+            var keepItems = ClipStore.Items; var keepDir = ClipStore.Dir;
+            ClipStore.Dir = scratch + "-other"; ClipStore.Items = new();
+            log.AppendLine("wrong password opens it: " + (ClipTransfer.Import(exp, "nope-nope-1").added >= 0 ? "YES (bad)" : "no"));
+            var imp = ClipTransfer.Import(exp, "test-password-1");
+            log.AppendLine($"import on the other side: {imp.added} added (want {exported}), pictures show: {ClipStore.Items.Where(c => c.Kind == ClipKind.Image).Take(3).All(c => ClipStore.Picture(c, true) != null)}, text right: {ClipStore.Items.Any(c => c.Text == "LaunchPad clip test two")}");
+            log.AppendLine("import again skips doubles: " + (ClipTransfer.Import(exp, "test-password-1").added == 0 ? "yes" : "NO"));
+            try { Directory.Delete(ClipStore.Dir, true); } catch { }
+            File.Delete(exp);
+            ClipStore.Dir = keepDir; ClipStore.Items = keepItems;
         }
         catch (Exception ex) { log.AppendLine("ERROR " + ex); }
         try { if (saved != null) Clipboard.SetDataObject(saved, true); log.AppendLine(saved != null ? "your clipboard put back (checked: " + (Clipboard.ContainsText() || Clipboard.ContainsImage() || Clipboard.ContainsFileDropList()) + ")" : "clipboard was empty before, left as is"); } catch (Exception ex) { log.AppendLine("couldn't put clipboard back: " + ex.Message); }
