@@ -30,8 +30,8 @@ class ClipsPage : UserControl
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4), WrapContents = true };
         var open = Theme.MakeButton("Open pop-up", 110); var star = Theme.MakeButton("Star", 60); var edit = Theme.MakeButton("Edit", 60);
         var del = Theme.MakeButton("Delete", 70); var clear = Theme.MakeButton("Clear history...", 130); var settings = Theme.MakeButton("Settings...", 100);
-        var import = Theme.MakeButton("Import...", 90);
-        bar.Controls.AddRange(new Control[] { _search, open, star, edit, del, clear, import, settings, _status });
+        var import = Theme.MakeButton("Import...", 90); var toSnip = Theme.MakeButton("Make snippet...", 120);
+        bar.Controls.AddRange(new Control[] { _search, open, star, edit, toSnip, del, clear, import, settings, _status });
         var hint = new Label { Dock = DockStyle.Bottom, Height = 26, Padding = new Padding(8, 4, 8, 0), Tag = "dim",
             Text = "Everything you copy is kept here. Press the pop-up keys anywhere, type to find it, Enter pastes it. Starred clips are kept forever." };
         Controls.Add(_list); Controls.Add(bar); Controls.Add(hint);
@@ -51,6 +51,7 @@ class ClipsPage : UserControl
         };
         settings.Click += (s, e) => { using var d = new ClipSettingsDialog(_store); if (d.ShowDialog(this) == DialogResult.OK) { _changed(); ClipStore.Trim(); ClipStore.SaveSoon(); ShowStatus(); Fill(); } };
         import.Click += (s, e) => Import();
+        toSnip.Click += (s, e) => MakeSnippet();
         _search.TextChanged += (s, e) => Fill();
         ClipStore.Changed += () => { if (IsHandleCreated && Visible) BeginInvoke(Fill); };
         Fill();
@@ -89,6 +90,16 @@ class ClipsPage : UserControl
         if (c.Kind is not (ClipKind.Text or ClipKind.Rich)) { ClipPopup.Show2(); return; }
         using var d = new ClipEditDialog(c);
         if (d.ShowDialog(this) == DialogResult.OK) { ClipStore.SaveSoon(); Fill(); }
+    }
+
+    void MakeSnippet()
+    {
+        var c = Sel().FirstOrDefault(x => x.Kind is ClipKind.Text or ClipKind.Rich);
+        if (c == null) { MessageBox.Show(this, "Pick a text clip first.", "LaunchPad"); return; }
+        var words = string.Join(" ", ClipItem.OneLine(c.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(5));
+        var sn = new Snippet { Text = c.Text.Replace("\r\n", "\n"), Name = words.Length > 40 ? words[..40] : words };
+        using var d = new SnippetDialog(sn, _store);
+        if (d.ShowDialog(this) == DialogResult.OK) { _store.Snippets.Add(sn); ClipPopup.SaveStore?.Invoke(); }
     }
 
     void DeleteSel()
@@ -136,6 +147,7 @@ class ClipSettingsDialog : ThemedDialog
     readonly CheckBox _dupe = new() { Text = "Copying the same thing again moves it to the top (no doubles)", AutoSize = true };
     readonly CheckBox _icons = new() { Text = "Show the icon of the program each clip came from", AutoSize = true };
     readonly CheckBox _paste = new() { Text = "Enter pastes into the window I was in (off: only copies it)", AutoSize = true };
+    readonly CheckBox _caret = new() { Text = "Open under the typing cursor when I'm in a text box (else where I last dragged it)", AutoSize = true };
     readonly ComboBox _style = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     readonly ListBox _apps = new() { Height = 120, Width = 300 };
 
@@ -152,7 +164,7 @@ class ClipSettingsDialog : ThemedDialog
         body.Controls.Add(keys);
         Row(body, "Keep up to", _max, "clips (starred ones don't count)");
         Row(body, "Forget clips after", _days, "days (0 = never, only the limit above)");
-        body.Controls.Add(_dupe); body.Controls.Add(_icons); body.Controls.Add(_paste);
+        body.Controls.Add(_dupe); body.Controls.Add(_icons); body.Controls.Add(_paste); body.Controls.Add(_caret);
         var st = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
         st.Controls.Add(new Label { Text = "Pop-up look:", AutoSize = true, Margin = new Padding(3, 7, 10, 3) }); st.Controls.Add(_style);
         body.Controls.Add(st);
@@ -170,7 +182,7 @@ class ClipSettingsDialog : ThemedDialog
         _key.Vk = _s.Key;
         _key.Captured += mods => { if (mods != 0) { _win.Checked = (mods & 8) != 0; _ctrl.Checked = (mods & 2) != 0; _alt.Checked = (mods & 1) != 0; _shift.Checked = (mods & 4) != 0; } };
         _max.Value = Math.Clamp(_s.MaxItems, 10, 100000); _days.Value = Math.Clamp(_s.KeepDays, 0, 3650);
-        _dupe.Checked = _s.SkipDuplicates; _icons.Checked = _s.AppIcons; _paste.Checked = _s.PasteNow;
+        _dupe.Checked = _s.SkipDuplicates; _icons.Checked = _s.AppIcons; _paste.Checked = _s.PasteNow; _caret.Checked = _s.AtCaret;
         _style.SelectedIndex = _s.Style switch { "Moon" => 1, "Plain" => 2, _ => 0 };
         foreach (var a in _s.IgnoreApps) _apps.Items.Add(a);
         add.Click += (o, e) =>
@@ -204,7 +216,7 @@ class ClipSettingsDialog : ThemedDialog
         if (!mine && KeyNames.HeldByOtherApp(Handle, m, _key.Vk)) { MessageBox.Show(this, $"Another program on this PC already uses {KeyNames.Combo(m, _key.Vk)}.", "LaunchPad"); return false; }
         _s.Enabled = _on.Checked; _s.Mods = m; _s.Key = _key.Vk;
         _s.MaxItems = (int)_max.Value; _s.KeepDays = (int)_days.Value;
-        _s.SkipDuplicates = _dupe.Checked; _s.AppIcons = _icons.Checked; _s.PasteNow = _paste.Checked;
+        _s.SkipDuplicates = _dupe.Checked; _s.AppIcons = _icons.Checked; _s.PasteNow = _paste.Checked; _s.AtCaret = _caret.Checked;
         _s.Style = _style.SelectedIndex switch { 1 => "Moon", 2 => "Plain", _ => "Cosmos" };
         _s.IgnoreApps = _apps.Items.Cast<string>().ToList();
         return true;

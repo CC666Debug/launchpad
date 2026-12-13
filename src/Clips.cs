@@ -65,6 +65,9 @@ public class ClipSettings
     public string Style { get; set; } = "Cosmos";      // pop-up look: Cosmos, Moon, Plain
     public bool PasteNow { get; set; } = true;         // Enter pastes into the window you were in (off: only copies)
     public bool Imported { get; set; }                 // first start brought in Clipboard+ / Ditto history already
+    public bool AtCaret { get; set; } = true;          // open under the typing cursor when you're in a text box
+    public int PopX { get; set; } = int.MinValue;      // where you last dragged it (used when not typing in a box)
+    public int PopY { get; set; } = int.MinValue;
     public List<string> IgnoreApps { get; set; } = new()
     {   // password managers: what they copy never gets saved
         "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe", "enpass.exe", "nordpass.exe", "proton pass.exe", "protonpass.exe"

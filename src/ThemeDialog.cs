@@ -28,6 +28,9 @@ class ThemeDialog : ThemedDialog
         };
         var accRow = Row(accents); accRow.Controls.Add(custom);
         body.Controls.Add(accRow);
+        body.Controls.Add(Head("Clipboard pop-up look"));
+        body.Controls.Add(Row(new[] { Swatch("clip", "Cosmos", "Cosmos", "#1b2040"), Swatch("clip", "Moon", "Moon", "#cfcbe8"), Swatch("clip", "Plain", "Plain", "own") }));
+        ClientSize = new Size(ClientSize.Width, ClientSize.Height + 70);
 
         Theme.Changed += OnChanged;
         FormClosed += (s, e) => Theme.Changed -= OnChanged;
@@ -78,6 +81,7 @@ class ThemeDialog : ThemedDialog
             }
             else if (group == "palette") Theme.SetPalette(val);
             else if (group == "mode") Theme.SetMode(val);
+            else if (group == "clip") { ClipStore.Settings.Style = val; ClipPopup.SaveStore?.Invoke(); ClipPopup.Restyle(); }
             else Theme.SetAccent(val);
             Refresh2();
         };
@@ -96,6 +100,7 @@ class ThemeDialog : ThemedDialog
     {
         "palette" => Theme.Palette == val,
         "mode" => Theme.Mode == val,
+        "clip" => ClipStore.Settings.Style == val,
         _ => string.Equals(Theme.AccentHex, val, StringComparison.OrdinalIgnoreCase)
     };
 

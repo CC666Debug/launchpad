@@ -103,8 +103,15 @@ sealed class SnippetEngine : IDisposable
         var now = DateTime.Now;
         string clip = "";
         if (text.Contains("{clipboard}")) try { clip = Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch { }
-        return text.Replace("{date}", now.ToString("d")).Replace("{time}", now.ToString("t"))
+        text = text.Replace("{date}", now.ToString("d")).Replace("{time}", now.ToString("t"))
                    .Replace("{longdate}", now.ToString("D")).Replace("{clipboard}", clip);
+        // {clip1}…{clip9}: your last copied texts from the clipboard history (1 = newest)
+        if (text.Contains("{clip"))
+        {
+            var recent = ClipStore.Items.Where(c => c.Kind is ClipKind.Text or ClipKind.Rich).OrderByDescending(c => c.At).Take(9).ToList();
+            for (int i = 1; i <= 9; i++) text = text.Replace("{clip" + i + "}", i <= recent.Count ? recent[i - 1].Text : "");
+        }
+        return text;
     }
 
     /// <summary>Erase the code, type the text. Long text goes in through the clipboard instead.</summary>
@@ -259,7 +266,7 @@ class SnippetDialog : ThemedDialog
         t.Controls.Add(L("Name"), 0, 1); t.Controls.Add(_name, 1, 1);
         t.Controls.Add(new Label(), 0, 2); t.Controls.Add(new Label { Text = "Turns into:", AutoSize = true, Tag = "dim", Margin = new Padding(3, 8, 3, 2) }, 1, 2);
         t.Controls.Add(_text, 0, 3); t.SetColumnSpan(_text, 2);
-        t.Controls.Add(new Label { Text = "You can use {date}, {time}, {longdate} and {clipboard} in the text.", AutoSize = true, Tag = "dim", Margin = new Padding(3, 6, 3, 3) }, 0, 4);
+        t.Controls.Add(new Label { Text = "You can use {date}, {time}, {longdate}, {clipboard} and {clip1}…{clip9} (your last copies) in the text.", AutoSize = true, Tag = "dim", Margin = new Padding(3, 6, 3, 3) }, 0, 4);
         t.SetColumnSpan(t.GetControlFromPosition(0, 4), 2);
         Controls.Add(t); t.BringToFront();
         _abbr.Text = s.Abbrev == "" ? ";" : s.Abbrev; _name.Text = s.Name; _text.Text = (s.Text ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n"); _on.Checked = s.Enabled; _after.Checked = s.AfterSpace; _case.Checked = s.AnyCase;

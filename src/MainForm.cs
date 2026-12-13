@@ -35,6 +35,7 @@ class MainForm : Form
         Runner.SwitchProfile = SwitchProfile;
         QuickSearch.Store = _store; QuickSearch.Save = () => { try { _store.Save(); } catch { } };
         ClipStore.Settings = _store.Clips; ClipStore.Load();
+        ClipPopup.Store = _store; ClipPopup.SaveStore = () => { Changed(); _snippets?.Fill(); };
 
         _mgr.Apply(_store);
         _launchers = new LaunchersPage();

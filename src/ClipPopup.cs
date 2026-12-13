@@ -15,6 +15,9 @@ class ClipPopup : Form
         _form.Popup();
     }
     public static void Refresh() { if (_form is { IsDisposed: false, Visible: true }) _form.Refill(); }
+    public static void Restyle() { if (_form is { IsDisposed: false }) { if (ClipStore.Settings.Style == "Plain" || !_form.Visible) _form._twinkle.Stop(); else _form._twinkle.Start(); _form.Invalidate(); } }
+    public static HotkeyStore Store;      // for snippets
+    public static Action SaveStore;       // save settings / snippets
 
     readonly TextBox _box = new() { BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 14) };
     readonly System.Windows.Forms.Timer _twinkle = new() { Interval = 90 };
@@ -23,7 +26,13 @@ class ClipPopup : Form
     IntPtr _target;
     bool _wasActive, _pinned;
     string _filter = "All";
-    static readonly string[] Filters = { "All", "Starred", "Text", "Pictures", "Files" };
+    static readonly string[] Filters = { "All", "Starred", "Text", "Pictures", "Files", "Snippets" };
+    Rectangle ThemeBtn => new(W - 196, 57, 32, 32);   // sun / moon: tap = light/dark, hold = Theme window
+    Rectangle LookBtn => new(W - 158, 57, 32, 32);    // ✦: Cosmos → Moon → Plain
+    bool _dragging;
+    readonly System.Windows.Forms.Timer _hold = new() { Interval = 500 };
+    bool _held;
+    ThemeDialog _themeDlg;
     readonly (float x, float y, float r, float phase)[] _stars;
     float _t;
 
@@ -50,7 +59,54 @@ class ClipPopup : Form
         VisibleChanged += (s, e) => { if (Visible && ClipStore.Settings.Style != "Plain") _twinkle.Start(); else _twinkle.Stop(); };   // only animates while you can see it
         _twinkle.Tick += (s, e) => { _t += 0.09f; Invalidate(new Rectangle(0, 0, W, HeadH)); };
         HandleCreated += (s, e) => { int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, 4); };
-        Theme.Changed += () => { if (!IsDisposed) Invalidate(); };
+        Theme.Changed += () => { if (!IsDisposed) { _icons.Clear(); Invalidate(); } };
+
+        // drag the top bar to move it; tap/hold the sun/moon like LaunchPad's own; ✦ switches the look
+        MouseDown += (s, e) =>
+        {
+            if (e.Button == MouseButtons.Right && ThemeBtn.Contains(e.Location)) { OpenThemes(); return; }
+            if (e.Button != MouseButtons.Left) return;
+            if (ThemeBtn.Contains(e.Location)) { _held = false; _hold.Start(); return; }
+            if (LookBtn.Contains(e.Location)) { NextLook(); return; }
+            if (e.Y < 54 || (e.Y < 92 && e.X > LookBtn.Right))
+            {
+                _dragging = true;
+                ReleaseCapture(); Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);   // WM_NCLBUTTONDOWN on the caption: Windows moves it
+                _dragging = false;
+                ClipStore.Settings.PopX = Left; ClipStore.Settings.PopY = Top;   // next time it opens here (when you're not typing in a box)
+                SaveStore?.Invoke();
+            }
+        };
+        MouseUp += (s, e) =>
+        {
+            if (!_hold.Enabled) return;
+            _hold.Stop();
+            if (!_held && ThemeBtn.Contains(e.Location)) Theme.Toggle();
+        };
+        _hold.Tick += (s, e) => { _hold.Stop(); _held = true; OpenThemes(); };
+        MouseMove += (s, e) => Cursor = ThemeBtn.Contains(e.Location) || LookBtn.Contains(e.Location) ? Cursors.Hand : e.Y < 54 ? Cursors.SizeAll : Cursors.Default;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ReleaseCapture();
+
+    void NextLook()
+    {
+        var s = ClipStore.Settings;
+        s.Style = s.Style switch { "Cosmos" => "Moon", "Moon" => "Plain", _ => "Cosmos" };
+        SaveStore?.Invoke();
+        if (s.Style == "Plain") _twinkle.Stop(); else _twinkle.Start();
+        Invalidate();
+    }
+
+    void OpenThemes()
+    {
+        if (_themeDlg is { IsDisposed: false }) { _themeDlg.Activate(); return; }
+        _menuOpen = true;
+        _themeDlg = new ThemeDialog { StartPosition = FormStartPosition.Manual, TopMost = true };
+        var area = Screen.FromControl(this).WorkingArea;
+        _themeDlg.Location = new Point(Math.Clamp(Right - _themeDlg.Width, area.Left, area.Right - _themeDlg.Width), Math.Clamp(Top + 96, area.Top, area.Bottom - _themeDlg.Height));
+        _themeDlg.FormClosed += (s, e) => { _menuOpen = false; if (Visible) { Activate(); _box.Focus(); } };
+        _themeDlg.Show(this);
     }
 
     protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x80; return cp; } }   // no Alt+Tab entry
@@ -61,31 +117,102 @@ class ClipPopup : Form
     {
         _wasActive = false;
         _target = Native.GetForegroundWindow();
-        var scr = Screen.FromPoint(Cursor.Position).WorkingArea;
-        Location = new Point(scr.Left + (scr.Width - W) / 2, scr.Top + Math.Max(0, (scr.Height - H) / 3));
+        Location = Where();
         _box.Text = ""; _sel = 0; _top = 0; _filter = "All";
         Refill();
         Show(); Activate(); Native.SetForegroundWindow(Handle);
         _box.Focus();
     }
 
+    /// <summary>Under the typing cursor if you're in a text box; else where you last dragged it; else the middle of the screen.</summary>
+    Point Where()
+    {
+        var s = ClipStore.Settings;
+        if (s.AtCaret && Caret() is Rectangle c)
+        {
+            var area = Screen.FromPoint(c.Location).WorkingArea;
+            int x = Math.Clamp(c.Left - 60, area.Left, area.Right - W);
+            int y = c.Bottom + 8;
+            if (y + H > area.Bottom) y = c.Top - H - 8;   // no room below: above it
+            return new Point(x, Math.Clamp(y, area.Top, area.Bottom - H));
+        }
+        if (s.PopX != int.MinValue)
+        {
+            var p = new Point(s.PopX, s.PopY);
+            if (Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(new Point(p.X + 60, p.Y + 20)))) return p;
+        }
+        var scr = Screen.FromPoint(Cursor.Position).WorkingArea;
+        return new Point(scr.Left + (scr.Width - W) / 2, scr.Top + Math.Max(0, (scr.Height - H) / 3));
+    }
+
+    /// <summary>Where the blinking text cursor is, in screen spots (programs that draw their own, like browsers, don't say).</summary>
+    internal static Rectangle? Caret()
+    {
+        try
+        {
+            var fg = Native.GetForegroundWindow();
+            uint tid = Native.GetWindowThreadProcessId(fg, out _);
+            var gi = new GUITHREADINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<GUITHREADINFO>() };
+            if (!GetGUIThreadInfo(tid, ref gi)) return null;
+            if (gi.hwndCaret != IntPtr.Zero && gi.rcCaret.Bottom > gi.rcCaret.Top)
+            {
+                var tl = new Point(gi.rcCaret.Left, gi.rcCaret.Top); var br = new Point(gi.rcCaret.Right, gi.rcCaret.Bottom);
+                ClientToScreen(gi.hwndCaret, ref tl); ClientToScreen(gi.hwndCaret, ref br);
+                return Rectangle.FromLTRB(tl.X, tl.Y, Math.Max(br.X, tl.X + 1), br.Y);
+            }
+            // no caret reported, but a plain text box has the focus: go under the box
+            if (gi.hwndFocus != IntPtr.Zero)
+            {
+                var cls = new System.Text.StringBuilder(64); GetClassName(gi.hwndFocus, cls, 64);
+                var name = cls.ToString();
+                if (name.Contains("Edit", StringComparison.OrdinalIgnoreCase) || name.Contains("TextBox", StringComparison.OrdinalIgnoreCase))
+                {
+                    Native.GetWindowRect(gi.hwndFocus, out var r);
+                    return Rectangle.FromLTRB(r.Left + 60, r.Top, r.Left + 61, Math.Min(r.Bottom, r.Top + 40));
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct GUITHREADINFO { public int cbSize, flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public Native.RECT rcCaret; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO gi);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Point p);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+
     // ---------- look ----------
     record Look(Color Top, Color Bottom, Color Card, Color CardSel, Color Text, Color Dim, Color Glow, Color Line, Color Star, Color BoxBg);
 
+    /// <summary>Colors come from LaunchPad's theme (color, light/dark, accent), so the Theme window changes the pop-up too.</summary>
     Look Colors()
     {
-        var a = Theme.Accent;
-        return ClipStore.Settings.Style switch
+        var a = Theme.Accent; var box = Theme.Box; var back = Theme.Back;
+        bool dark = Theme.Dark;
+        var night = Color.FromArgb(8, 8, 18);
+        var silver = Color.FromArgb(214, 210, 238);
+        switch (ClipStore.Settings.Style)
         {
-            "Moon" => Theme.Dark || true
-                ? new Look(Color.FromArgb(18, 16, 30), Color.FromArgb(34, 26, 48), Color.FromArgb(150, 40, 34, 58), Color.FromArgb(200, 96, 76, 140),
-                           Color.FromArgb(236, 232, 245), Color.FromArgb(160, 152, 182), Color.FromArgb(210, 200, 255), Color.FromArgb(120, 190, 180, 230), Color.FromArgb(225, 225, 240), Color.FromArgb(30, 26, 44))
-                : null,
-            "Plain" => new Look(Theme.Box, Theme.Back, Theme.Back, Theme.Mix(a, Theme.Box, 0.40), Theme.Fore, Theme.Dim, a, Theme.Border, Theme.Dim, Theme.Back),
-            _ => new Look(Color.FromArgb(6, 8, 20), Theme.Mix(a, Color.FromArgb(10, 10, 26), 0.18), Color.FromArgb(150, 22, 26, 46), Color.FromArgb(210, a.R / 2 + 20, a.G / 2 + 20, a.B / 2 + 40),
-                          Color.FromArgb(232, 236, 248), Color.FromArgb(150, 160, 190), Theme.Mix(a, Color.White, 0.75), Color.FromArgb(110, a), Color.White, Color.FromArgb(16, 18, 36)),
-        };
+            case "Plain":
+                return new Look(box, back, back, Theme.Mix(a, box, 0.40), Theme.Fore, Theme.Dim, a, Theme.Border, Theme.Dim, back);
+            case "Moon":
+                return dark
+                    ? new Look(Theme.Mix(box, night, 0.25), Theme.Mix(Theme.Mix(a, silver, 0.35), Theme.Mix(box, night, 0.45), 0.22), Color.FromArgb(150, Theme.Mix(back, night, 0.35)), Color.FromArgb(215, Theme.Mix(Theme.Mix(a, silver, 0.45), back, 0.55)),
+                               Theme.Fore, Theme.Dim, Theme.Mix(a, silver, 0.45), Color.FromArgb(110, silver), silver, Theme.Mix(box, night, 0.45))
+                    : new Look(Theme.Mix(silver, box, 0.25), Theme.Mix(Theme.Mix(a, silver, 0.30), box, 0.30), Color.FromArgb(200, box), Color.FromArgb(230, Theme.Mix(a, box, 0.30)),
+                               Theme.Fore, Theme.Dim, Theme.Mix(a, Color.FromArgb(60, 50, 110), 0.55), Color.FromArgb(110, a), Theme.Mix(a, Color.FromArgb(60, 50, 110), 0.40), box);
+            default:   // Cosmos
+                return dark
+                    ? new Look(Theme.Mix(box, night, 0.35), Theme.Mix(a, Theme.Mix(box, night, 0.55), 0.20), Color.FromArgb(150, Theme.Mix(back, night, 0.40)), Color.FromArgb(215, Theme.Mix(a, back, 0.55)),
+                               Theme.Fore, Theme.Dim, Theme.Mix(a, Color.White, 0.70), Color.FromArgb(110, a), Color.White, Theme.Mix(box, night, 0.50))
+                    : new Look(box, Theme.Mix(a, box, 0.22), Color.FromArgb(200, box), Color.FromArgb(230, Theme.Mix(a, box, 0.35)),
+                               Theme.Fore, Theme.Dim, a, Color.FromArgb(110, a), Theme.Mix(a, Theme.Fore, 0.45), box);
+        }
     }
+
+    /// <summary>Readable text on top of the glow color (chips, number badges).</summary>
+    static Color OnGlow(Look L) => L.Glow.GetBrightness() > 0.55 ? Color.FromArgb(20, 16, 34) : Color.White;
 
     protected override void OnPaintBackground(PaintEventArgs e) { }
 
@@ -111,10 +238,10 @@ class ClipPopup : Form
             bool on = f == _filter;
             using (var path = Round(r, 11))
             {
-                using (var b = new SolidBrush(on ? Color.FromArgb(plain ? 255 : 170, L.Glow) : Color.FromArgb(plain ? 255 : 60, plain ? Theme.Btn : L.Card)))
+                using (var b = new SolidBrush(on ? Color.FromArgb(plain ? 255 : 200, L.Glow) : Color.FromArgb(plain ? 255 : 90, plain ? Theme.Btn : L.Card)))
                     g.FillPath(b, path);
             }
-            TextRenderer.DrawText(g, f, Font, r, on ? (plain ? Theme.Box : Color.FromArgb(20, 16, 34)) : L.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, f, Font, r, on ? OnGlow(L) : L.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             cx += r.Width + 6;
         }
 
@@ -135,7 +262,7 @@ class ClipPopup : Form
         Preview(g, L, new Rectangle(ListW + 8, y0, W - ListW - 26, H - y0 - FootH - 10), plain);
 
         // footer
-        var hint = "Enter paste  ·  Shift+Enter plain text  ·  Ctrl+1–9  ·  Ctrl+S star  ·  Ctrl+E edit  ·  Del delete  ·  Tab filter  ·  Ctrl+P " + (_pinned ? "unpin" : "pin");
+        var hint = "Enter paste  ·  Shift+Enter plain text  ·  Ctrl+1–9  ·  Ctrl+S star  ·  Ctrl+E edit  ·  Ctrl+N snippet  ·  Del  ·  Tab filter  ·  Ctrl+P " + (_pinned ? "unpin" : "pin");
         TextRenderer.DrawText(g, hint, new Font("Segoe UI", 8.5f), new Rectangle(0, H - FootH, W, FootH), L.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         using (var p = new Pen(Color.FromArgb(plain ? 255 : 140, L.Glow), 1.2f)) g.DrawRectangle(p, 0, 0, W - 1, H - 1);
     }
@@ -210,6 +337,14 @@ class ClipPopup : Form
         }
         _box.BackColor = plain ? L.BoxBg : Color.FromArgb(L.BoxBg.R, L.BoxBg.G, L.BoxBg.B); _box.ForeColor = L.Text;
         _box.Location = new Point(sr.X + 14, sr.Y + 4); _box.Width = sr.Width - 24;
+
+        // sun/moon (theme) and ✦ (look) buttons
+        foreach (var (rect, glyph) in new[] { (ThemeBtn, Theme.Dark ? "☀" : "☾"), (LookBtn, "✦") })
+        {
+            using (var b = new SolidBrush(Color.FromArgb(plain ? 255 : 150, plain ? Theme.Btn : L.BoxBg))) g.FillEllipse(b, rect);
+            using (var p = new Pen(Color.FromArgb(150, L.Glow))) g.DrawEllipse(p, rect);
+            TextRenderer.DrawText(g, glyph, new Font("Segoe UI Symbol", 12), rect, L.Glow, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
     }
 
     void Row(Graphics g, Look L, ClipItem c, int i, Rectangle r, bool plain)
@@ -226,7 +361,7 @@ class ClipPopup : Form
         if (n <= 9)
         {
             using var bb = new SolidBrush(Color.FromArgb(sel ? 255 : 150, L.Glow)); g.FillEllipse(bb, badge);
-            TextRenderer.DrawText(g, n.ToString(), new Font("Segoe UI Semibold", 9), badge, plain ? Theme.Box : Color.FromArgb(18, 14, 30), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, n.ToString(), new Font("Segoe UI Semibold", 9), badge, OnGlow(L), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
         // icon: the app it came from, or what it is
         var ic = IconFor(c);
@@ -241,11 +376,12 @@ class ClipPopup : Form
             right -= tw + 8;
         }
         if (c.Star) { TextRenderer.DrawText(g, "★", new Font("Segoe UI Symbol", 11), new Point(right - 18, r.Y + 6), L.Glow); right -= 22; }
-        var title = c.Title;
+        var title = IsSnip(c) ? (c.Hash != "" ? c.Hash : c.App) : c.Title;
         Highlight.Draw(g, title, new Font("Segoe UI", 10.5f), new Rectangle(x, r.Y + 7, right - x, 22), L.Text, _box.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         var meta = (c.Kind switch { ClipKind.Rich => "Formatted text", ClipKind.Image => "Picture", ClipKind.Files => "Files", _ => "Text" })
                    + (c.App != "" ? " · " + c.App : "") + " · " + Ago(c.At);
         if (c.Kind == ClipKind.Files && c.Files.Any(f => !File.Exists(f) && !Directory.Exists(f))) meta += " · moved or deleted";
+        if (IsSnip(c)) meta = "Snippet · " + c.App + " · " + ClipItem.OneLine(c.Text);
         TextRenderer.DrawText(g, meta, new Font("Segoe UI", 8.5f), new Rectangle(x, r.Y + 31, right - x, 18), L.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
@@ -275,7 +411,7 @@ class ClipPopup : Form
         var text = c.Kind == ClipKind.Files ? string.Join("\n", c.Files) : c.Text ?? "";
         if (text.Length > 4000) text = text[..4000] + "…";
         TextRenderer.DrawText(g, text, new Font("Cascadia Mono", 9.5f), inner, L.Text, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.TextBoxControl);
-        var info = $"{(c.Kind == ClipKind.Files ? c.Files.Count + " item(s)" : text.Length + " characters")} · copied {c.First:g}" + (c.From != "" ? " · from " + c.From : "");
+        var info = IsSnip(c) ? $"Snippet · type {c.App} anywhere · Ctrl+E edits it" : $"{(c.Kind == ClipKind.Files ? c.Files.Count + " item(s)" : text.Length + " characters")} · copied {c.First:g}" + (c.From != "" ? " · from " + c.From : "");
         TextRenderer.DrawText(g, info, new Font("Segoe UI", 8), new Rectangle(r.X, r.Bottom - 22, r.Width, 18), L.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
     }
 
@@ -303,7 +439,7 @@ class ClipPopup : Form
 
     static void MoonDisc(Graphics g, RectangleF r, double p, Look L, int alpha = 235)
     {
-        using (var dark = new SolidBrush(Color.FromArgb(Math.Min(70, alpha / 3), L.Star))) g.FillEllipse(dark, r);
+        using (var dark = new SolidBrush(Theme.Dark || ClipStore.Settings.Style == "Plain" ? Color.FromArgb(Math.Min(70, alpha / 3), L.Star) : Color.FromArgb(Math.Min(150, alpha * 2 / 3), Theme.Mix(L.Glow, Theme.Fore, 0.55)))) g.FillEllipse(dark, r);
         using var lit = new SolidBrush(Color.FromArgb(alpha, Theme.Mix(L.Glow, Color.White, 0.5)));
         // lit part = the sunlit half (right while waxing, left while waning),
         // minus the shadow ellipse while it's a crescent, plus that ellipse once it's past half (gibbous)
@@ -362,7 +498,13 @@ class ClipPopup : Form
     {
         var q = _box.Text.Trim();
         IEnumerable<ClipItem> src = ClipStore.Items;
-        src = _filter switch
+        if (_filter == "Snippets")   // your snippets, shown like clips (Enter types/pastes them)
+            src = (Store?.Snippets ?? new()).Where(sn => sn.Text != "").Select(sn => new ClipItem
+            {
+                Id = "snip:" + sn.Id, Kind = ClipKind.Text, Text = sn.Text, App = sn.Abbrev, From = "Snippet",
+                AppPath = "", At = DateTime.MinValue, First = DateTime.MinValue, Hash = sn.Name   // Name kept here for the title
+            });
+        else src = _filter switch
         {
             "Starred" => src.Where(c => c.Star),
             "Text" => src.Where(c => c.Kind is ClipKind.Text or ClipKind.Rich),
@@ -370,7 +512,7 @@ class ClipPopup : Form
             "Files" => src.Where(c => c.Kind == ClipKind.Files),
             _ => src
         };
-        if (q != "") src = src.Where(c => Match.Hit(q, c.SearchText, c.App, false));
+        if (q != "") src = src.Where(c => Match.Hit(q, c.SearchText, c.App + " " + (c.From == "Snippet" ? c.Hash : ""), false));
         _shown = src.Take(2000).ToList();
         _sel = Math.Clamp(_sel, 0, Math.Max(0, _shown.Count - 1));
         Invalidate();
@@ -409,12 +551,16 @@ class ClipPopup : Form
         if (c.Kind != ClipKind.Image) m.Items.Add("Paste as plain text", null, async (o, a) => await Go(true));
         m.Items.Add("Copy only (don't paste)", null, (o, a) => { ClipWatcher.Put(c, false); Hide(); });
         m.Items.Add(new ToolStripSeparator());
-        m.Items.Add(c.Star ? "Unstar" : "Star (keep forever)", null, (o, a) => ToggleStar(c));
-        if (c.Kind is ClipKind.Text or ClipKind.Rich) m.Items.Add("Edit text…", null, (o, a) => Edit(c));
+        if (IsSnip(c)) m.Items.Add("Edit snippet…", null, (o, a) => Edit(c));
+        else
+        {
+            m.Items.Add(c.Star ? "Unstar" : "Star (keep forever)", null, (o, a) => ToggleStar(c));
+            if (c.Kind is ClipKind.Text or ClipKind.Rich) m.Items.Add("Edit text…", null, (o, a) => Edit(c));
+            if (c.Kind is ClipKind.Text or ClipKind.Rich) m.Items.Add("Make a snippet from it…  (Ctrl+N)", null, (o, a) => MakeSnippet(c));
+        }
         if (c.Kind == ClipKind.Files && c.Files.FirstOrDefault(f => File.Exists(f) || Directory.Exists(f)) is { } first)
             m.Items.Add("Show in folder", null, (o, a) => { Hide(); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"/select,\"{first}\"") { UseShellExecute = true }); });
-        m.Items.Add(new ToolStripSeparator());
-        m.Items.Add("Delete", null, (o, a) => DeleteSel());
+        if (!IsSnip(c)) { m.Items.Add(new ToolStripSeparator()); m.Items.Add("Delete", null, (o, a) => DeleteSel()); }
         Theme.Menu(m);
         _menuOpen = true;
         m.Closed += (o, a) => { _menuOpen = false; Activate(); };
@@ -432,6 +578,7 @@ class ClipPopup : Form
         else if (e.Control && e.KeyCode == Keys.S && _sel < _shown.Count) { ToggleStar(_shown[_sel]); Done(); }
         else if (e.Control && e.KeyCode == Keys.E && _sel < _shown.Count) { Edit(_shown[_sel]); Done(); }
         else if (e.Control && e.KeyCode == Keys.P) { _pinned = !_pinned; Invalidate(); Done(); }
+        else if (e.Control && e.KeyCode == Keys.N && _sel < _shown.Count) { MakeSnippet(_shown[_sel]); Done(); }
         else if (e.Control && e.KeyCode == Keys.C && _box.SelectionLength == 0 && _sel < _shown.Count) { ClipWatcher.Put(_shown[_sel], false); if (!_pinned) Hide(); Done(); }
         else if (e.KeyCode == Keys.Delete && _box.SelectionLength == 0 && _box.Text.Length == _box.SelectionStart) { DeleteSel(); Done(); }
         else if (e.KeyCode == Keys.Tab) { int k = Array.IndexOf(Filters, _filter); _filter = Filters[(k + (e.Shift ? Filters.Length - 1 : 1)) % Filters.Length]; _sel = 0; _top = 0; Refill(); Done(); }
@@ -442,22 +589,49 @@ class ClipPopup : Form
         if (_sel < 0 || _sel >= _shown.Count) return;
         var c = _shown[_sel];
         if (!_pinned) Hide();
+        if (IsSnip(c)) c = new ClipItem { Kind = ClipKind.Text, Text = SnippetEngine.Fill(c.Text) };   // {date}, {clip2}… filled in
         try { await ClipWatcher.Paste(c, _target, plain); } catch (Exception ex) { Tray.Tip("LaunchPad", "Couldn't paste: " + ex.Message, true); }
         Refill();
     }
 
-    void ToggleStar(ClipItem c) { c.Star = !c.Star; ClipStore.Sort(); ClipStore.SaveSoon(); Refill(); }
+    static bool IsSnip(ClipItem c) => c.From == "Snippet" && c.Id.StartsWith("snip:");
+
+    void ToggleStar(ClipItem c) { if (IsSnip(c)) return; c.Star = !c.Star; ClipStore.Sort(); ClipStore.SaveSoon(); Refill(); }
+
+    /// <summary>Turn a clip into a snippet (opens the snippet window with the text filled in).</summary>
+    void MakeSnippet(ClipItem c)
+    {
+        if (Store == null || IsSnip(c) || c.Kind is not (ClipKind.Text or ClipKind.Rich)) return;
+        var words = string.Join(" ", ClipItem.OneLine(c.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(5));
+        var sn = new Snippet { Text = c.Text.Replace("\r\n", "\n"), Name = words.Length > 40 ? words[..40] : words };
+        _menuOpen = true;
+        using (var d = new SnippetDialog(sn, Store) { TopMost = true })
+            if (d.ShowDialog(this) == DialogResult.OK) { Store.Snippets.Add(sn); SaveStore?.Invoke(); Tray.Tip("LaunchPad", $"Snippet {sn.Abbrev} made. Type it anywhere.", false); }
+        _menuOpen = false; Activate(); _box.Focus();
+    }
 
     void DeleteSel()
     {
         if (_sel < 0 || _sel >= _shown.Count) return;
         var c = _shown[_sel];
+        if (IsSnip(c)) return;   // snippets are deleted on the Snippets tab
         if (c.Star && MessageBox.Show(this, "This clip is starred. Delete it anyway?", "LaunchPad", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         ClipStore.Delete(new[] { c }); Refill();
     }
 
     void Edit(ClipItem c)
     {
+        if (IsSnip(c))
+        {
+            var sn = Store?.Snippets.FirstOrDefault(x => "snip:" + x.Id == c.Id);
+            if (sn == null) return;
+            var copy = System.Text.Json.JsonSerializer.Deserialize<Snippet>(System.Text.Json.JsonSerializer.Serialize(sn));
+            _menuOpen = true;
+            using (var sd = new SnippetDialog(copy, Store) { TopMost = true })
+                if (sd.ShowDialog(this) == DialogResult.OK) { Store.Snippets[Store.Snippets.IndexOf(sn)] = copy; SaveStore?.Invoke(); Refill(); }
+            _menuOpen = false; Activate();
+            return;
+        }
         if (c.Kind is not (ClipKind.Text or ClipKind.Rich)) return;
         _menuOpen = true;
         using var d = new ClipEditDialog(c);

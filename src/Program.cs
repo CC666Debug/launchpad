@@ -72,8 +72,19 @@ static class Program
     static void ClipTest()
     {
         var log = new System.Text.StringBuilder();
-        IDataObject saved = null;
-        try { var cur = Clipboard.GetDataObject(); if (cur != null) { saved = new DataObject(); foreach (var f in cur.GetFormats(false)) try { saved.SetData(f, cur.GetData(f)); } catch { } } } catch { }
+        // keep a real copy of what is on your clipboard now (text, formatting, picture, files), to put back after
+        DataObject saved = null;
+        try
+        {
+            saved = new DataObject(); bool any = false;
+            if (Clipboard.ContainsText(TextDataFormat.UnicodeText)) { saved.SetText(Clipboard.GetText(TextDataFormat.UnicodeText), TextDataFormat.UnicodeText); any = true; }
+            if (Clipboard.ContainsText(TextDataFormat.Rtf)) { saved.SetText(Clipboard.GetText(TextDataFormat.Rtf), TextDataFormat.Rtf); any = true; }
+            if (Clipboard.ContainsText(TextDataFormat.Html)) { saved.SetText(Clipboard.GetText(TextDataFormat.Html), TextDataFormat.Html); any = true; }
+            if (Clipboard.ContainsImage() && Clipboard.GetImage() is { } im) { saved.SetImage(new Bitmap(im)); any = true; }
+            if (Clipboard.ContainsFileDropList()) { saved.SetFileDropList(Clipboard.GetFileDropList()); any = true; }
+            if (!any) saved = null;
+        }
+        catch { saved = null; }
         var scratch = Path.Combine(Paths.Root, "build", "cliptest");
         try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
         ClipStore.Dir = scratch; ClipStore.Settings = new ClipSettings(); ClipStore.Items = new();
@@ -102,6 +113,12 @@ static class Program
             ClipWatcher.Paste(two, form.Handle, false).Wait(0); Pump(900);
             log.AppendLine("pasted into box: \"" + box.Text + "\" (want \"LaunchPad clip test two\")");
             log.AppendLine("own paste not saved again: " + (ClipStore.Items.Count == before ? "yes" : "NO"));
+            // the pop-up opens under the typing cursor: ask where the caret is while the test box has focus
+            var caret = ClipPopup.Caret();
+            var boxAt = box.RectangleToScreen(box.ClientRectangle);
+            log.AppendLine("caret found: " + (caret is Rectangle cr ? $"{cr.Location} (box is {boxAt.Location}, inside: {boxAt.Contains(cr.Location)})" : "NO"));
+            // snippets: {clip1} = newest text clip
+            log.AppendLine("{clip1} -> \"" + SnippetEngine.Fill("{clip1}") + "\"");
             form.Close();
 
             // imports (into the scratch store only)
@@ -117,7 +134,7 @@ static class Program
             log.AppendLine("saved json: " + new FileInfo(Path.Combine(scratch, "clips.json")).Length / 1024 + " KB");
         }
         catch (Exception ex) { log.AppendLine("ERROR " + ex); }
-        try { if (saved != null) Clipboard.SetDataObject(saved, true); else Clipboard.Clear(); log.AppendLine("your clipboard put back"); } catch (Exception ex) { log.AppendLine("couldn't put clipboard back: " + ex.Message); }
+        try { if (saved != null) Clipboard.SetDataObject(saved, true); log.AppendLine(saved != null ? "your clipboard put back (checked: " + (Clipboard.ContainsText() || Clipboard.ContainsImage() || Clipboard.ContainsFileDropList()) + ")" : "clipboard was empty before, left as is"); } catch (Exception ex) { log.AppendLine("couldn't put clipboard back: " + ex.Message); }
         File.WriteAllText(Path.Combine(Paths.Root, "build", "cliptest.txt"), log.ToString());
     }
 
@@ -140,16 +157,20 @@ static class Program
                 new() { Kind = ClipKind.Text, Text = "Meeting notes – full moon circle at 9pm", At = DateTime.Now.AddDays(-4) },
             };
             Directory.CreateDirectory(Path.Combine(Paths.Root, "build"));
-            foreach (var style in new[] { "Cosmos", "Moon", "Plain" })
-            {
-                ClipStore.Settings.Style = style;
-                var f = new ClipPopup();
-                f.Show(); f.Refill(); Application.DoEvents();
-                using var bmp = new Bitmap(f.Width, f.Height);
-                f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
-                bmp.Save(Path.Combine(Paths.Root, "build", $"clips-{style}.png"));
-                f.Close(); log.AppendLine("ok " + style);
-            }
+            bool keepDark = Theme.Dark;
+            foreach (var dark in new[] { true, false })
+                foreach (var style in new[] { "Cosmos", "Moon", "Plain" })
+                {
+                    Theme.Dark = dark;   // only for the picture, nothing saved
+                    ClipStore.Settings.Style = style;
+                    var f = new ClipPopup();
+                    f.Show(); f.Refill(); Application.DoEvents();
+                    using var bmp = new Bitmap(f.Width, f.Height);
+                    f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                    bmp.Save(Path.Combine(Paths.Root, "build", $"clips-{style}-{(dark ? "dark" : "light")}.png"));
+                    f.Close(); log.AppendLine($"ok {style} {(dark ? "dark" : "light")}");
+                }
+            Theme.Dark = keepDark;
             // reading what's on the clipboard right now (just the type, not the content)
             var d = Clipboard.GetDataObject();
             var c = d != null ? ClipWatcher.Read(d) : null;
