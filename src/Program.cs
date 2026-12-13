@@ -9,6 +9,9 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        // picture test of the clipboard pop-up: runs even while LaunchPad is open (it touches nothing)
+        if (args.Contains("--clipshot")) { ApplicationConfiguration.Initialize(); Theme.Load(); ClipShot(); return; }
+        if (args.Contains("--cliptest")) { ApplicationConfiguration.Initialize(); Theme.Load(); ClipTest(); return; }
         // one LaunchPad at a time: a second start just brings the first one up
         var mutex = new Mutex(true, "LaunchPad.SingleInstance." + Environment.UserName, out bool first);
         using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "LaunchPad.Show." + Environment.UserName);
@@ -63,6 +66,100 @@ static class Program
         Application.Run(form);
         mutex.ReleaseMutex(); mutex.Dispose();
         if (RestartRequested) Process.Start(Environment.ProcessPath, "--restarted");
+    }
+
+    /// <summary>Working test on a scratch store (build\cliptest): catch copies, skip doubles, paste into a test box, import. Puts your clipboard back after.</summary>
+    static void ClipTest()
+    {
+        var log = new System.Text.StringBuilder();
+        IDataObject saved = null;
+        try { var cur = Clipboard.GetDataObject(); if (cur != null) { saved = new DataObject(); foreach (var f in cur.GetFormats(false)) try { saved.SetData(f, cur.GetData(f)); } catch { } } } catch { }
+        var scratch = Path.Combine(Paths.Root, "build", "cliptest");
+        try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
+        ClipStore.Dir = scratch; ClipStore.Settings = new ClipSettings(); ClipStore.Items = new();
+        void Pump(int ms) { var end = Environment.TickCount64 + ms; while (Environment.TickCount64 < end) { Application.DoEvents(); Thread.Sleep(10); } }
+        try
+        {
+            using var watch = new ClipWatcher();
+            Clipboard.SetText("LaunchPad clip test one"); Pump(600);
+            Clipboard.SetText("LaunchPad clip test two"); Pump(600);
+            Clipboard.SetText("LaunchPad clip test one"); Pump(600);   // same again: should move to the top, not double
+            using (var bmp = new Bitmap(40, 30)) { using (var g = Graphics.FromImage(bmp)) g.Clear(Color.MediumPurple); Clipboard.SetImage(bmp); }
+            Pump(700);
+            var sc = new System.Collections.Specialized.StringCollection { Environment.ProcessPath };
+            Clipboard.SetFileDropList(sc); Pump(700);
+            log.AppendLine($"caught {ClipStore.Items.Count} (want 4): " + string.Join(" | ", ClipStore.Items.Select(c => c.Kind + ":" + c.Title)));
+            log.AppendLine("doubles skipped: " + (ClipStore.Items.Count(c => c.Text == "LaunchPad clip test one") == 1 ? "yes" : "NO"));
+
+            // paste into a test box: the pop-up's Paste (puts it on the clipboard, Ctrl+V into the window)
+            var form = new Form { Text = "clip paste test", Size = new Size(400, 200), StartPosition = FormStartPosition.CenterScreen, TopMost = true };
+            var box = new TextBox { Dock = DockStyle.Fill, Multiline = true };
+            form.Controls.Add(box); form.Show(); Pump(300);
+            Native.keybd_event(0x12, 0, 0, UIntPtr.Zero); Native.keybd_event(0x12, 0, 2, UIntPtr.Zero);   // tap Alt so Windows lets us take focus
+            Native.SetForegroundWindow(form.Handle); box.Focus(); Pump(300);
+            var two = ClipStore.Items.First(c => c.Text == "LaunchPad clip test two");
+            int before = ClipStore.Items.Count;
+            ClipWatcher.Paste(two, form.Handle, false).Wait(0); Pump(900);
+            log.AppendLine("pasted into box: \"" + box.Text + "\" (want \"LaunchPad clip test two\")");
+            log.AppendLine("own paste not saved again: " + (ClipStore.Items.Count == before ? "yes" : "NO"));
+            form.Close();
+
+            // imports (into the scratch store only)
+            var cp = ClipImport.ClipboardPlusFolder();
+            if (cp != null) { var r = ClipImport.FromClipboardPlus(cp); log.AppendLine($"Clipboard+ import: {r.added} added, {r.same} already there"); }
+            var dt = ClipImport.DittoDb();
+            if (dt != null) { var r = ClipImport.FromDitto(dt); log.AppendLine($"Ditto import: {r.added} added, {r.same} already there"); }
+            var kinds = ClipStore.Items.GroupBy(c => (c.From == "" ? "test" : c.From) + " " + c.Kind).Select(g => $"{g.Key} {g.Count()}");
+            log.AppendLine("by kind: " + string.Join(", ", kinds));
+            log.AppendLine("starred from Ditto: " + ClipStore.Items.Count(c => c.Star));
+            log.AppendLine("pictures readable: " + ClipStore.Items.Where(c => c.Kind == ClipKind.Image).Count(c => ClipStore.Picture(c) != null) + " of " + ClipStore.Items.Count(c => c.Kind == ClipKind.Image));
+            ClipStore.Sort(); ClipStore.SaveNow();
+            log.AppendLine("saved json: " + new FileInfo(Path.Combine(scratch, "clips.json")).Length / 1024 + " KB");
+        }
+        catch (Exception ex) { log.AppendLine("ERROR " + ex); }
+        try { if (saved != null) Clipboard.SetDataObject(saved, true); else Clipboard.Clear(); log.AppendLine("your clipboard put back"); } catch (Exception ex) { log.AppendLine("couldn't put clipboard back: " + ex.Message); }
+        File.WriteAllText(Path.Combine(Paths.Root, "build", "cliptest.txt"), log.ToString());
+    }
+
+    /// <summary>Draws the clipboard pop-up in each look with made-up clips (never your real ones, nothing saved) into build\clips-*.png.</summary>
+    static void ClipShot()
+    {
+        var log = new System.Text.StringBuilder();
+        try
+        {
+            ClipStore.Settings = new ClipSettings();
+            var np = @"C:\Windows\System32\notepad.exe";
+            ClipStore.Items = new List<ClipItem>
+            {
+                new() { Kind = ClipKind.Text, Text = "The moon is a sickle tonight, hang the herbs to dry by the north window.", App = "Notepad", AppPath = np, At = DateTime.Now.AddMinutes(-2), Star = true },
+                new() { Kind = ClipKind.Rich, Text = "Samhain altar list:\n• black candle\n• apples\n• mugwort\n• photos of the beloved dead", App = "Notepad", AppPath = np, At = DateTime.Now.AddMinutes(-9) },
+                new() { Kind = ClipKind.Files, Files = new() { @"C:\Windows\explorer.exe", @"C:\Windows\notepad.exe" }, At = DateTime.Now.AddHours(-1) },
+                new() { Kind = ClipKind.Text, Text = "https://example.org/a-very-long-link/to/some/page?with=parameters", At = DateTime.Now.AddHours(-3) },
+                new() { Kind = ClipKind.Text, Text = "Thou art God. Thou art Goddess.", At = DateTime.Now.AddDays(-1) },
+                new() { Kind = ClipKind.Text, Text = "rune list: fehu uruz thurisaz ansuz raidho kenaz", At = DateTime.Now.AddDays(-2) },
+                new() { Kind = ClipKind.Text, Text = "Meeting notes – full moon circle at 9pm", At = DateTime.Now.AddDays(-4) },
+            };
+            Directory.CreateDirectory(Path.Combine(Paths.Root, "build"));
+            foreach (var style in new[] { "Cosmos", "Moon", "Plain" })
+            {
+                ClipStore.Settings.Style = style;
+                var f = new ClipPopup();
+                f.Show(); f.Refill(); Application.DoEvents();
+                using var bmp = new Bitmap(f.Width, f.Height);
+                f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                bmp.Save(Path.Combine(Paths.Root, "build", $"clips-{style}.png"));
+                f.Close(); log.AppendLine("ok " + style);
+            }
+            // reading what's on the clipboard right now (just the type, not the content)
+            var d = Clipboard.GetDataObject();
+            var c = d != null ? ClipWatcher.Read(d) : null;
+            log.AppendLine("clipboard now: " + (c == null ? "nothing readable" : c.Kind.ToString()));
+            if (c != null) foreach (var ext in new[] { ".png", ".rtf", ".html" }) try { File.Delete(c.DataPath(ext)); } catch { }
+            log.AppendLine("moon tonight: " + ClipPopup.MoonName(ClipPopup.MoonPhase(DateTime.Now)) + $" ({ClipPopup.MoonPhase(DateTime.Now):0.00})");
+            log.AppendLine("ditto db: " + (ClipImport.DittoDb() ?? "none") + " | clipboard+: " + (ClipImport.ClipboardPlusFolder() ?? "none"));
+        }
+        catch (Exception ex) { log.AppendLine("ERROR " + ex); }
+        File.WriteAllText(Path.Combine(Paths.Root, "build", "clipshot.txt"), log.ToString());
     }
 
     /// <summary>Registers everything and writes a report (no window). --merge also merges Keyboard Launchpad's newest hotkeys.</summary>

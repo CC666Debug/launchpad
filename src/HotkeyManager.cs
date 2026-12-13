@@ -6,7 +6,9 @@ sealed class HotkeyManager : NativeWindow, IDisposable
     readonly Dictionary<int, Hotkey> _byId = new();
     public readonly Dictionary<string, string> Status = new();   // hotkey Id -> problem text, empty = working
     int _next = 1;
-    const int SearchId = 0xBFFF;
+    const int SearchId = 0xBFFF, ClipId = 0xBFFE;
+    public string ClipStatus = "";   // empty = clipboard pop-up keys are working
+    bool _clipOn;
     public string SearchStatus = "";   // empty = Quick Search keys are working
     bool _searchOn;
 
@@ -44,6 +46,17 @@ sealed class HotkeyManager : NativeWindow, IDisposable
             else if (Native.RegisterHotKey(Handle, SearchId, q.Mods | Native.MOD_NOREPEAT, q.Key)) _searchOn = true;
             else SearchStatus = "in use by another app";
         }
+        // clipboard pop-up keys
+        if (_clipOn) { Native.UnregisterHotKey(Handle, ClipId); _clipOn = false; }
+        var c = store.Clips;
+        ClipStatus = "";
+        if (c.Enabled && c.Key != 0)
+        {
+            if (seen.TryGetValue((c.Mods, c.Key), out var o2)) ClipStatus = "same keys as " + o2;
+            else if (q.Enabled && q.Mods == c.Mods && q.Key == c.Key) ClipStatus = "same keys as Quick Search";
+            else if (Native.RegisterHotKey(Handle, ClipId, c.Mods | Native.MOD_NOREPEAT, c.Key)) _clipOn = true;
+            else ClipStatus = "in use by another app";
+        }
     }
 
     static bool Missing(HotAction a)
@@ -59,13 +72,15 @@ sealed class HotkeyManager : NativeWindow, IDisposable
         foreach (var id in _byId.Keys) Native.UnregisterHotKey(Handle, id);
         _byId.Clear();
         if (_searchOn) { Native.UnregisterHotKey(Handle, SearchId); _searchOn = false; }
+        if (_clipOn) { Native.UnregisterHotKey(Handle, ClipId); _clipOn = false; }
     }
 
-    public bool AnyBlocked => Status.Values.Any(v => v == "In use by another app") || SearchStatus == "in use by another app";
+    public bool AnyBlocked => Status.Values.Any(v => v == "In use by another app") || SearchStatus == "in use by another app" || ClipStatus == "in use by another app";
 
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == SearchId) { QuickSearch.Show(); return; }
+        if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == ClipId) { ClipPopup.Show2(); return; }
         if (m.Msg == Native.WM_HOTKEY && _byId.TryGetValue((int)m.WParam, out var hk))
         {
             _ = Runner.Run(hk);
@@ -77,6 +92,7 @@ sealed class HotkeyManager : NativeWindow, IDisposable
     public void Dispose()
     {
         if (_searchOn) Native.UnregisterHotKey(Handle, SearchId);
+        if (_clipOn) Native.UnregisterHotKey(Handle, ClipId);
         foreach (var id in _byId.Keys) Native.UnregisterHotKey(Handle, id);
         _byId.Clear();
         DestroyHandle();

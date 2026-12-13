@@ -109,6 +109,7 @@ public class HotkeyStore
     public List<Snippet> Snippets { get; set; } = new();
     public bool SnippetsOn { get; set; } = true;
     public SearchSettings Search { get; set; } = new();
+    public ClipSettings Clips { get; set; } = new();
     public List<Profile> Profiles { get; set; } = new();
     public string ActiveProfile { get; set; } = "";   // "" = every hotkey is on
 

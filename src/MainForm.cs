@@ -11,6 +11,8 @@ class MainForm : Form
     readonly WorkspacesPage _workspaces;
     readonly SnippetsPage _snippets;
     readonly SearchPage _search;
+    readonly ClipsPage _clips;
+    ClipWatcher _clipWatch;
     readonly List<(Button tab, Control page)> _tabs = new();
     SnippetEngine _snip;
     readonly NotifyIcon _tray = new();
@@ -20,7 +22,7 @@ class MainForm : Form
     bool _quitting, _toldTray;
 
     // default tab order (you can drag them around; the order is remembered)
-    static readonly string[] DefaultOrder = { "Hotkeys", "Launchers", "Workspaces", "Snippets", "Search" };
+    static readonly string[] DefaultOrder = { "Hotkeys", "Launchers", "Workspaces", "Snippets", "Search", "Clipboard" };
 
     public MainForm(bool startHidden)
     {
@@ -32,6 +34,7 @@ class MainForm : Form
         Runner.Owner = this; Runner.Store = _store;
         Runner.SwitchProfile = SwitchProfile;
         QuickSearch.Store = _store; QuickSearch.Save = () => { try { _store.Save(); } catch { } };
+        ClipStore.Settings = _store.Clips; ClipStore.Load();
 
         _mgr.Apply(_store);
         _launchers = new LaunchersPage();
@@ -42,11 +45,12 @@ class MainForm : Form
         _launchers.MakeHotkey = (exe, name) => { _hotkeys.AddWith(new HotAction { Kind = ActionKind.Open, Target = exe, StartIn = Paths.Launchers, BringToFront = false }, name); ShowPage(_hotkeys); };
         _snippets = new SnippetsPage(_store, Changed);
         _search = new SearchPage(_store, Changed) { StatusText = () => _mgr.SearchStatus };
+        _clips = new ClipsPage(_store, Changed) { StatusText = () => _mgr.ClipStatus };
 
         // header: tabs on the left, sun/moon on the right
         var header = new Panel { Dock = DockStyle.Top, Height = 48 };
         var tabs = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, Padding = new Padding(6, 4, 0, 0), WrapContents = false };
-        var pages = new Dictionary<string, Control> { ["Hotkeys"] = _hotkeys, ["Launchers"] = _launchers, ["Workspaces"] = _workspaces, ["Snippets"] = _snippets, ["Search"] = _search };
+        var pages = new Dictionary<string, Control> { ["Hotkeys"] = _hotkeys, ["Launchers"] = _launchers, ["Workspaces"] = _workspaces, ["Snippets"] = _snippets, ["Search"] = _search, ["Clipboard"] = _clips };
         var order = new List<string>();
         try { order.AddRange(File.ReadAllText(Paths.TabsFile).Trim().Split(',').Where(pages.ContainsKey)); } catch { }
         foreach (var n in DefaultOrder) if (!order.Contains(n)) order.Add(n);   // new tabs show up at the end
@@ -89,6 +93,7 @@ class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open LaunchPad", null, (s, e) => ShowMe());
         menu.Items.Add("Quick Search", null, (s, e) => QuickSearch.Show());
+        menu.Items.Add("Clipboard history", null, (s, e) => ClipPopup.Show2());
         var wsMenu = new ToolStripMenuItem("Open workspace");
         menu.Items.Add(wsMenu);
         var profMenu = new ToolStripMenuItem("Hotkey profile");
@@ -133,7 +138,8 @@ class MainForm : Form
 
         if (startHidden) { WindowState = FormWindowState.Minimized; ShowInTaskbar = false; _toldTray = true; }
         Load += (s, e) => { if (startHidden) Hide(); };
-        HandleCreated += (s, e) => { ApplyTheme(); _snip ??= new SnippetEngine(_store, this); };
+        HandleCreated += (s, e) => { ApplyTheme(); _snip ??= new SnippetEngine(_store, this); _clipWatch ??= new ClipWatcher(); };
+        Load += (s, e) => BeginInvoke(async () => await FirstClipImport());   // Load also runs when it starts hidden in the tray
     }
 
     bool _dragged;
@@ -205,6 +211,27 @@ class MainForm : Form
         };
     }
 
+    /// <summary>First time only: bring in what Clipboard+ and Ditto had saved, so the history doesn't start empty.</summary>
+    async Task FirstClipImport()
+    {
+        if (_store.Clips.Imported) return;
+        _store.Clips.Imported = true; Changed();
+        var cp = ClipImport.ClipboardPlusFolder(); var dt = ClipImport.DittoDb();
+        if (cp == null && dt == null) return;
+        int added = 0;
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (cp != null) added += ClipImport.FromClipboardPlus(cp).added;
+                if (dt != null) added += ClipImport.FromDitto(dt).added;
+            });
+            ClipStore.Sort(); ClipStore.Trim(); ClipStore.SaveNow(); _clips.Fill();
+            if (added > 0) Tray.Tip("LaunchPad clipboard", $"Brought in {added} clips from " + string.Join(" and ", new[] { cp != null ? "Clipboard+" : null, dt != null ? "Ditto" : null }.Where(x => x != null)) + $". Press {KeyNames.Combo(_store.Clips.Mods, _store.Clips.Key)} to open them.", false);
+        }
+        catch { }
+    }
+
     void SwitchProfile(string id)
     {
         _hotkeys.SetProfile(id);
@@ -216,7 +243,9 @@ class MainForm : Form
         try { _store.Save(); } catch (Exception e) { MessageBox.Show("Couldn't save: " + e.Message, "LaunchPad"); }
         _mgr.Apply(_store);
         _snip?.Refresh();
+        _clipWatch?.Refresh();
         _search?.ShowStatus();
+        _clips?.ShowStatus();
     }
 
     void ShowPage(Control page)
@@ -227,6 +256,7 @@ class MainForm : Form
         if (page == _workspaces) _workspaces.Fill();
         if (page == _snippets) _snippets.Fill();
         if (page == _search) _search.ShowStatus();
+        if (page == _clips) _clips.Fill();
         Theme.Apply(page);
     }
 
@@ -269,6 +299,8 @@ class MainForm : Form
         if (Visible) SaveWindow();
         _tray.Visible = false; _tray.Dispose();
         _snip?.Dispose();
+        _clipWatch?.Dispose();
+        ClipStore.SaveNow();
         _mgr.Dispose();
         base.OnFormClosing(e);
     }
