@@ -202,6 +202,16 @@ static class Program
                 bmp.Save(Path.Combine(Paths.Root, "build", $"clips-size-{sz.Width}.png"));
                 f.Close(); log.AppendLine($"ok size {sz.Width}x{sz.Height}");
             }
+            {   // right-click the sun/moon button must open the Theme window
+                Theme.Dark = keepDark;
+                var f = new ClipPopup(); f.Show(); Application.DoEvents();
+                var pt = f.ThemeBtnCenter; IntPtr lp = (IntPtr)((pt.Y << 16) | (pt.X & 0xFFFF));
+                Native.SendMessage(f.Handle, 0x204, (IntPtr)2, lp); Native.SendMessage(f.Handle, 0x205, IntPtr.Zero, lp);   // WM_RBUTTONDOWN/UP
+                Application.DoEvents();
+                log.AppendLine("right-click sun/moon opens Theme: " + (f.ThemesOpen ? "yes" : "NO"));
+                foreach (var fm in Application.OpenForms.OfType<ThemeDialog>().ToList()) fm.Close();
+                f.Close();
+            }
             // reading what's on the clipboard right now (just the type, not the content)
             var d = Clipboard.GetDataObject();
             var c = d != null ? ClipWatcher.Read(d) : null;

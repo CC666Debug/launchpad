@@ -298,4 +298,37 @@ static class Theme
 
     public static Button MakeButton(string text, int w = 80)
         => new() { Text = text, Width = w, Height = 34, Margin = new Padding(3) };
+
+    /// <summary>The light/dark button's icon, drawn (not a font glyph, so it sits straight and centered): sun while dark, crescent moon while light.</summary>
+    public static void DrawSunMoon(Graphics g, RectangleF r, Color c)
+    {
+        var old = g.SmoothingMode; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2, s = Math.Min(r.Width, r.Height);
+        using var b = new SolidBrush(c);
+        if (Dark)
+        {
+            float rad = s * 0.16f;
+            g.FillEllipse(b, cx - rad, cy - rad, rad * 2, rad * 2);
+            using var pen = new Pen(c, Math.Max(1.5f, s * 0.055f)) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round };
+            for (int k = 0; k < 8; k++)
+            {
+                double a = k * Math.PI / 4;
+                float r1 = s * 0.25f, r2 = s * 0.34f;
+                g.DrawLine(pen, cx + (float)Math.Cos(a) * r1, cy + (float)Math.Sin(a) * r1, cx + (float)Math.Cos(a) * r2, cy + (float)Math.Sin(a) * r2);
+            }
+        }
+        else
+        {
+            // crescent = outer circle's left arc + bite circle's left arc (a smooth path, so the edge is antialiased)
+            float R = s * 0.3f, d = R * 0.72f, h = (float)Math.Sqrt(R * R - d * d / 4);
+            float th = (float)(Math.Atan2(h, d / 2) * 180 / Math.PI);
+            float ox = cx - R + R * 0.18f;   // nudge right: the weight sits on the left
+            using var moon = new System.Drawing.Drawing2D.GraphicsPath();
+            moon.AddArc(ox, cy - R, R * 2, R * 2, -th, -(360 - 2 * th));
+            moon.AddArc(ox + d, cy - R, R * 2, R * 2, 180 - th, 2 * th);
+            moon.CloseFigure();
+            g.FillPath(b, moon);
+        }
+        g.SmoothingMode = old;
+    }
 }

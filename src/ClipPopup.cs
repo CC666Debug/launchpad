@@ -31,7 +31,7 @@ class ClipPopup : Form
     Rectangle ThemeBtn => new(W - 236, 57, 32, 32);   // sun / moon: tap = light/dark, hold = Theme window
     Rectangle LookBtn => new(W - 198, 57, 32, 32);    // ✦: Cosmos → Moon → Plain
     Rectangle PinBtn => new(W - 160, 57, 32, 32);     // pin: stays open and on top
-    Rectangle MoonBtn => new(W - 66, 16, 40, 40);     // tonight's moon: right-click = Theme window too
+    Rectangle MoonBtn => new(W - 66, 16, 40, 40);     // tonight's moon (just a picture)
     bool _dragging;
     readonly System.Windows.Forms.Timer _hold = new() { Interval = 500 };
     bool _held;
@@ -73,7 +73,7 @@ class ClipPopup : Form
         // drag the top bar to move it; tap/hold the sun/moon like LaunchPad's own; ✦ switches the look
         MouseDown += (s, e) =>
         {
-            if (e.Button == MouseButtons.Right && (ThemeBtn.Contains(e.Location) || MoonBtn.Contains(e.Location))) { OpenThemes(); return; }
+            if (e.Button == MouseButtons.Right && ThemeBtn.Contains(e.Location)) { OpenThemes(); return; }
             if (e.Button != MouseButtons.Left) return;
             if (ThemeBtn.Contains(e.Location)) { _held = false; _hold.Start(); return; }
             if (LookBtn.Contains(e.Location)) { NextLook(); return; }
@@ -107,6 +107,9 @@ class ClipPopup : Form
         if (s.Style == "Plain") _twinkle.Stop(); else _twinkle.Start();
         Invalidate();
     }
+
+    internal bool ThemesOpen => _themeDlg is { IsDisposed: false, Visible: true };   // --clipshot test
+    internal Point ThemeBtnCenter => new(ThemeBtn.X + ThemeBtn.Width / 2, ThemeBtn.Y + ThemeBtn.Height / 2);
 
     void OpenThemes()
     {
@@ -373,10 +376,11 @@ class ClipPopup : Form
         _box.Location = new Point(sr.X + 14, sr.Y + 4); _box.Width = sr.Width - 24;
 
         // sun/moon (theme) and ✦ (look) buttons
-        foreach (var (rect, glyph, on) in new[] { (ThemeBtn, Theme.Dark ? "☀" : "☾", false), (LookBtn, "✦", false), (PinBtn, "📌", _pinned) })
+        foreach (var (rect, glyph, on) in new[] { (ThemeBtn, "", false), (LookBtn, "✦", false), (PinBtn, "📌", _pinned) })
         {
             using (var b = new SolidBrush(on ? Color.FromArgb(230, L.Glow) : Color.FromArgb(plain ? 255 : 150, plain ? Theme.Btn : L.BoxBg))) g.FillEllipse(b, rect);
             using (var p = new Pen(Color.FromArgb(on ? 255 : 150, L.Glow), on ? 2f : 1f)) g.DrawEllipse(p, rect);
+            if (glyph == "") { Theme.DrawSunMoon(g, rect, on ? OnGlow(L) : L.Glow); continue; }   // one button: sun in dark, moon in light
             TextRenderer.DrawText(g, glyph, new Font(glyph == "📌" ? "Segoe UI Emoji" : "Segoe UI Symbol", glyph == "📌" ? 11 : 12), rect, on ? OnGlow(L) : L.Glow, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }

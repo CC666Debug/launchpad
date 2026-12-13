@@ -84,7 +84,12 @@ class MainForm : Form
         _theme.MouseUp += (s, e) => hold.Stop();
         _theme.MouseLeave += (s, e) => hold.Stop();
         _theme.Click += (s, e) => { if (held) { held = false; return; } Theme.Toggle(); };
-        tip.SetToolTip(_theme, "Light/dark (hold for theme colors)");
+        tip.SetToolTip(_theme, "Light/dark (right-click or hold for theme colors)");
+        _theme.Paint += (s, e) =>
+        {
+            var r = new RectangleF((_theme.Width - 28) / 2f, (_theme.Height - 28) / 2f, 28, 28);
+            Theme.DrawSunMoon(e.Graphics, r, Theme.Fore);
+        };
         Theme.Changed += ApplyTheme;
         ShowPage(pages[order[0]]);
 
@@ -273,7 +278,7 @@ class MainForm : Form
 
     void ApplyTheme()
     {
-        _theme.Text = Theme.Dark ? char.ConvertFromUtf32(0x2600) : char.ConvertFromUtf32(0x1F319); // sun in dark, moon in light
+        _theme.Invalidate();   // drawn sun (dark) / moon (light), see the Paint hook
         Theme.Apply(this);
         foreach (var t in _tabs) { Theme.Apply(t.page); t.tab.Invalidate(); }
         _hotkeys.Refill(); _snippets.Fill(); _search.ShowStatus();
