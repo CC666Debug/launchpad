@@ -16,6 +16,7 @@ Free Windows tray app: **hotkeys that work anywhere**, **launchers** that open m
 - **Workspaces:** save where your windows are; one click / hotkey / `LaunchPad.exe --workspace "Name"` reopens and places them.
 - **Quick Search:** Win+Alt+Space anywhere → type → Enter. Finds apps, Desktop items, hotkeys, launchers, workspaces, snippets, websites; learns what you pick.
 - **Snippets:** type a short code (e.g. `;sig`) in any program and it becomes your saved text. `{date}`, `{time}`, `{longdate}`, `{clipboard}`.
+- **Clipboard history:** a pop-up of everything you copied (text, pictures, files). Search, star, edit, paste with Enter or Ctrl+1–9. Ctrl+click / Shift+click / Ctrl+A picks many and pastes them all at once. Shows tonight's moon phase and how much of it is lit.
 - **Themes:** light / dark / like Windows, five color palettes, any accent.
 - **Backups:** Export / Import one `.lpbackup` file. Imports Stardock Keyboard Launchpad hotkeys (`.ini`, `.keysettings`).
 

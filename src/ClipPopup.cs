@@ -22,7 +22,8 @@ class ClipPopup : Form
     readonly TextBox _box = new() { BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 14) };
     readonly System.Windows.Forms.Timer _twinkle = new() { Interval = 90 };
     List<ClipItem> _shown = new();
-    int _sel, _top;
+    int _sel, _top, _anchor;
+    readonly List<string> _picked = new();   // Ids of clips picked with Ctrl/Shift+click or Ctrl+A, in the order picked
     IntPtr _target;
     bool _wasActive, _pinned;
     string _filter = "All";
@@ -30,6 +31,7 @@ class ClipPopup : Form
     Rectangle ThemeBtn => new(W - 236, 57, 32, 32);   // sun / moon: tap = light/dark, hold = Theme window
     Rectangle LookBtn => new(W - 198, 57, 32, 32);    // ✦: Cosmos → Moon → Plain
     Rectangle PinBtn => new(W - 160, 57, 32, 32);     // pin: stays open and on top
+    Rectangle MoonBtn => new(W - 66, 16, 40, 40);     // tonight's moon: right-click = Theme window too
     bool _dragging;
     readonly System.Windows.Forms.Timer _hold = new() { Interval = 500 };
     bool _held;
@@ -60,7 +62,7 @@ class ClipPopup : Form
         KeyDown += OnKeys;
         MouseWheel += (s, e) => { _top = Math.Clamp(_top - Math.Sign(e.Delta) * 2, 0, Math.Max(0, _shown.Count - Rows)); Invalidate(); };
         MouseClick += OnClick;
-        MouseDoubleClick += (s, e) => { if (RowAt(e.Location) is int i && i >= 0) { _sel = i; _ = Go(false); } };
+        MouseDoubleClick += (s, e) => { if ((ModifierKeys & (Keys.Control | Keys.Shift)) == 0 && e.Button == MouseButtons.Left && RowAt(e.Location) is int i && i >= 0) { _picked.Clear(); _sel = i; _ = Go(false); } };
         Activated += (s, e) => _wasActive = true;
         Deactivate += (s, e) => { if (_wasActive && !_pinned && !_menuOpen) Hide(); };
         VisibleChanged += (s, e) => { if (Visible && ClipStore.Settings.Style != "Plain") _twinkle.Start(); else _twinkle.Stop(); };   // only animates while you can see it
@@ -71,7 +73,7 @@ class ClipPopup : Form
         // drag the top bar to move it; tap/hold the sun/moon like LaunchPad's own; ✦ switches the look
         MouseDown += (s, e) =>
         {
-            if (e.Button == MouseButtons.Right && ThemeBtn.Contains(e.Location)) { OpenThemes(); return; }
+            if (e.Button == MouseButtons.Right && (ThemeBtn.Contains(e.Location) || MoonBtn.Contains(e.Location))) { OpenThemes(); return; }
             if (e.Button != MouseButtons.Left) return;
             if (ThemeBtn.Contains(e.Location)) { _held = false; _hold.Start(); return; }
             if (LookBtn.Contains(e.Location)) { NextLook(); return; }
@@ -146,7 +148,7 @@ class ClipPopup : Form
         _wasActive = false;
         _target = Native.GetForegroundWindow();
         Location = Where();
-        _box.Text = ""; _sel = 0; _top = 0; _filter = "All";
+        _box.Text = ""; _sel = 0; _top = 0; _anchor = 0; _filter = "All"; _picked.Clear();
         Refill();
         Show(); Activate(); Native.SetForegroundWindow(Handle);
         _box.Focus();
@@ -290,8 +292,9 @@ class ClipPopup : Form
         Preview(g, L, new Rectangle(ListW + 8, y0, W - ListW - 26, H - y0 - FootH - 10), plain);
 
         // footer
-        var hint = W >= 900 ? "Enter paste  ·  Shift+Enter plain text  ·  Ctrl+1–9  ·  Ctrl+S star  ·  Ctrl+E edit  ·  Ctrl+N snippet  ·  Del  ·  Tab filter  ·  Ctrl+P pin"
-                 : "Enter paste  ·  Shift+Enter plain  ·  Ctrl+1–9  ·  Ctrl+N snippet  ·  Tab filter";
+        var hint = _picked.Count > 1 ? $"{_picked.Count} picked  ·  Enter paste them all  ·  Shift+Enter plain text  ·  Del delete them  ·  Esc unpick"
+                 : W >= 900 ? "Enter paste  ·  Shift+Enter plain text  ·  Ctrl+1–9  ·  Ctrl/Shift+click pick many  ·  Ctrl+S star  ·  Ctrl+N snippet  ·  Del  ·  Tab filter  ·  Ctrl+P pin"
+                 : "Enter paste  ·  Shift+Enter plain  ·  Ctrl+1–9  ·  Ctrl+click pick many  ·  Tab filter";
         TextRenderer.DrawText(g, hint, new Font("Segoe UI", 8.5f), new Rectangle(0, H - FootH, W, FootH), L.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         using (var p = new Pen(Color.FromArgb(plain ? 255 : 140, L.Glow), 1.2f)) g.DrawRectangle(p, 0, 0, W - 1, H - 1);
     }
@@ -355,7 +358,8 @@ class ClipPopup : Form
 
         // tonight's moon, right side
         double ph = MoonPhase(DateTime.Now);
-        MoonDisc(g, new RectangleF(W - 66, 16, 40, 40), ph, L);
+        MoonDisc(g, MoonBtn, ph, L);
+        TextRenderer.DrawText(g, $"{MoonLit(ph)}%", new Font("Segoe UI Light", 13), new Rectangle(MoonBtn.X - 70, MoonBtn.Y, 64, MoonBtn.Height), L.Glow, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);   // how much is lit
         TextRenderer.DrawText(g, MoonName(ph), new Font("Segoe UI", 8.5f), new Rectangle(W - 200, 58, 180, 18), L.Dim, TextFormatFlags.Right);
 
         // search field
@@ -379,11 +383,18 @@ class ClipPopup : Form
 
     void Row(Graphics g, Look L, ClipItem c, int i, Rectangle r, bool plain)
     {
-        bool sel = i == _sel;
+        bool picked = _picked.Contains(c.Id);
+        bool sel = i == _sel || picked;
         using (var path = Round(r, 12))
         {
             using var b = new SolidBrush(sel ? L.CardSel : L.Card); g.FillPath(b, path);
-            if (sel) { using var p = new Pen(Color.FromArgb(220, L.Glow), 1.4f); g.DrawPath(p, path); }
+            if (sel) { using var p = new Pen(Color.FromArgb(220, L.Glow), i == _sel ? 1.4f : 1f); g.DrawPath(p, path); }
+        }
+        if (picked)   // a glowing bar on the left edge + its place in the paste order
+        {
+            using (var bar = new SolidBrush(L.Glow)) g.FillRectangle(bar, r.X + 2, r.Y + 10, 4, r.Height - 20);
+            if (_picked.Count > 1)
+                TextRenderer.DrawText(g, (_picked.IndexOf(c.Id) + 1).ToString(), new Font("Segoe UI Semibold", 7.5f), new Rectangle(r.X + 8, r.Bottom - 16, 30, 14), L.Glow, TextFormatFlags.Left | TextFormatFlags.NoPrefix);
         }
         // number badge 1..9
         int n = i - _top + 1;
@@ -454,6 +465,9 @@ class ClipPopup : Form
         double p = days / 29.530588853 % 1.0;
         return p < 0 ? p + 1 : p;
     }
+
+    /// <summary>How much of the moon is lit, 0-100.</summary>
+    public static int MoonLit(double p) => (int)Math.Round((1 - Math.Cos(2 * Math.PI * p)) / 2 * 100);
 
     public static string MoonName(double p) => p switch
     {
@@ -544,7 +558,9 @@ class ClipPopup : Form
         };
         if (q != "") src = src.Where(c => Match.Hit(q, c.SearchText, c.App + " " + (c.From == "Snippet" ? c.Hash : ""), false));
         _shown = src.Take(2000).ToList();
+        _picked.RemoveAll(id => !_shown.Any(c => c.Id == id));   // picks hidden by a search or filter are let go
         _sel = Math.Clamp(_sel, 0, Math.Max(0, _shown.Count - 1));
+        _anchor = Math.Clamp(_anchor, 0, Math.Max(0, _shown.Count - 1));
         Invalidate();
     }
 
@@ -573,9 +589,30 @@ class ClipPopup : Form
             }
         }
         if (RowAt(e.Location) is not int i) return;
-        _sel = i; Invalidate();
-        if (e.Button != MouseButtons.Right) return;
         var c = _shown[i];
+        if (e.Button == MouseButtons.Left)
+        {
+            var mods = ModifierKeys;
+            if ((mods & Keys.Shift) != 0)
+            {   // Shift+click: everything from the last clicked row to this one
+                if ((mods & Keys.Control) == 0) _picked.Clear();
+                int step = i >= _anchor ? 1 : -1;
+                for (int k = _anchor; k != i + step; k += step) if (!_picked.Contains(_shown[k].Id)) _picked.Add(_shown[k].Id);
+                _sel = i;
+            }
+            else if ((mods & Keys.Control) != 0)
+            {   // Ctrl+click: add or take away one (the row you were on counts as picked)
+                if (_picked.Count == 0 && _sel != i && _sel < _shown.Count) _picked.Add(_shown[_sel].Id);
+                if (!_picked.Remove(c.Id)) _picked.Add(c.Id);
+                _sel = _anchor = i;
+            }
+            else { _picked.Clear(); _sel = _anchor = i; }
+            Invalidate();
+            return;
+        }
+        if (e.Button != MouseButtons.Right) return;
+        if (_picked.Count > 1 && _picked.Contains(c.Id)) { ManyMenu(e.Location); return; }
+        _picked.Clear(); _sel = _anchor = i; Invalidate();
         var m = new ContextMenuStrip();
         m.Items.Add("Paste", null, async (o, a) => await Go(false));
         if (c.Kind != ClipKind.Image) m.Items.Add("Paste as plain text", null, async (o, a) => await Go(true));
@@ -600,17 +637,22 @@ class ClipPopup : Form
     void OnKeys(object s, KeyEventArgs e)
     {
         void Done() => e.Handled = e.SuppressKeyPress = true;
-        if (e.KeyCode == Keys.Escape) { Hide(); Done(); }
-        else if (e.KeyCode == Keys.Enter) { _ = Go(e.Shift); Done(); }
+        if (e.KeyCode == Keys.Escape) { if (_picked.Count > 0) { _picked.Clear(); Invalidate(); } else Hide(); Done(); }
+        else if (e.KeyCode == Keys.Enter) { _ = _picked.Count > 1 ? GoMany(e.Shift) : Go(e.Shift); Done(); }
+        else if (e.Control && e.KeyCode == Keys.A && _shown.Count > 0) { _picked.Clear(); _picked.AddRange(_shown.Select(c => c.Id)); Invalidate(); Done(); }
         else if (e.KeyCode is Keys.Down or Keys.Up && _shown.Count > 0) { _sel = (_sel + (e.KeyCode == Keys.Down ? 1 : -1) + _shown.Count) % _shown.Count; Ensure(); Done(); }
         else if (e.KeyCode is Keys.PageDown or Keys.PageUp && _shown.Count > 0) { _sel = Math.Clamp(_sel + (e.KeyCode == Keys.PageDown ? Rows : -Rows), 0, _shown.Count - 1); Ensure(); Done(); }
-        else if (e.Control && e.KeyCode is >= Keys.D1 and <= Keys.D9) { int i = _top + (e.KeyCode - Keys.D1); if (i < _shown.Count) { _sel = i; _ = Go(e.Shift); } Done(); }
+        else if (e.Control && e.KeyCode is >= Keys.D1 and <= Keys.D9) { int i = _top + (e.KeyCode - Keys.D1); if (i < _shown.Count) { _picked.Clear(); _sel = i; _ = Go(e.Shift); } Done(); }
         else if (e.Control && e.KeyCode == Keys.S && _sel < _shown.Count) { ToggleStar(_shown[_sel]); Done(); }
         else if (e.Control && e.KeyCode == Keys.E && _sel < _shown.Count) { Edit(_shown[_sel]); Done(); }
         else if (e.Control && e.KeyCode == Keys.P) { _pinned = !_pinned; Invalidate(); Done(); }
         else if (e.Control && e.KeyCode == Keys.N && _sel < _shown.Count) { MakeSnippet(_shown[_sel]); Done(); }
-        else if (e.Control && e.KeyCode == Keys.C && _box.SelectionLength == 0 && _sel < _shown.Count) { ClipWatcher.Put(_shown[_sel], false); if (!_pinned) Hide(); Done(); }
-        else if (e.KeyCode == Keys.Delete && _box.SelectionLength == 0 && _box.Text.Length == _box.SelectionStart) { DeleteSel(); Done(); }
+        else if (e.Control && e.KeyCode == Keys.C && _box.SelectionLength == 0 && _sel < _shown.Count)
+        {
+            if (_picked.Count > 1 && Joined(Picked(), false) is { } j) ClipWatcher.Put(j, false); else ClipWatcher.Put(_shown[_sel], false);
+            if (!_pinned) Hide(); Done();
+        }
+        else if (e.KeyCode == Keys.Delete && _box.SelectionLength == 0 && _box.Text.Length == _box.SelectionStart) { if (_picked.Count > 1) DeleteMany(); else DeleteSel(); Done(); }
         else if (e.KeyCode == Keys.Tab) { int k = Array.IndexOf(Filters, _filter); _filter = Filters[(k + (e.Shift ? Filters.Length - 1 : 1)) % Filters.Length]; _sel = 0; _top = 0; Refill(); Done(); }
     }
 
@@ -625,6 +667,83 @@ class ClipPopup : Form
     }
 
     static bool IsSnip(ClipItem c) => c.From == "Snippet" && c.Id.StartsWith("snip:");
+
+    // ---------- many picked ----------
+    internal void TestPick(params int[] rows) { _picked.Clear(); foreach (var r in rows) if (r < _shown.Count) _picked.Add(_shown[r].Id); _sel = rows[^1]; Invalidate(); }   // --clipshot only
+    /// <summary>The picked clips, in the order they were picked.</summary>
+    List<ClipItem> Picked() => _picked.Select(id => _shown.FirstOrDefault(c => c.Id == id)).Where(c => c != null).ToList();
+
+    /// <summary>All text → one text clip (one per line); all files → one file list; pictures or a mix → null (pasted one by one).</summary>
+    static ClipItem Joined(List<ClipItem> list, bool plain)
+    {
+        if (list.Count == 0) return null;
+        if (list.All(c => c.Kind is ClipKind.Text or ClipKind.Rich))
+            return new ClipItem { Kind = ClipKind.Text, Text = string.Join(Environment.NewLine, list.Select(c => IsSnip(c) ? SnippetEngine.Fill(c.Text) : c.Text)) };
+        if (list.All(c => c.Kind == ClipKind.Files))
+            return new ClipItem { Kind = ClipKind.Files, Files = list.SelectMany(c => c.Files).Distinct(StringComparer.OrdinalIgnoreCase).ToList() };
+        return null;
+    }
+
+    async Task GoMany(bool plain)
+    {
+        var list = Picked();
+        if (list.Count == 0) return;
+        if (!_pinned) Hide();
+        try
+        {
+            if (Joined(list, plain) is { } one) await ClipWatcher.Paste(one, _target, plain);
+            else foreach (var c in list)
+                {   // a picture can't share a paste with text: each goes in on its own
+                    var item = IsSnip(c) ? new ClipItem { Kind = ClipKind.Text, Text = SnippetEngine.Fill(c.Text) } : c;
+                    await ClipWatcher.Paste(item, _target, plain);
+                    await Task.Delay(300);   // let the app take it before the clipboard changes again
+                }
+            var now = DateTime.Now;   // like a single paste: they move up the list (first picked on top)
+            for (int k = 0; k < list.Count; k++) if (!IsSnip(list[k])) list[k].At = now.AddMilliseconds(-k);
+            ClipStore.Sort(); ClipStore.SaveSoon();
+        }
+        catch (Exception ex) { Tray.Tip("LaunchPad", "Couldn't paste: " + ex.Message, true); }
+        _picked.Clear();
+        Refill();
+    }
+
+    void ManyMenu(Point at)
+    {
+        var list = Picked();
+        var m = new ContextMenuStrip();
+        m.Items.Add($"Paste all {list.Count}", null, async (o, a) => await GoMany(false));
+        if (list.Any(c => c.Kind != ClipKind.Image)) m.Items.Add($"Paste all {list.Count} as plain text", null, async (o, a) => await GoMany(true));
+        if (Joined(list, false) is { } one) m.Items.Add("Copy them only (don't paste)", null, (o, a) => { ClipWatcher.Put(one, false); _picked.Clear(); if (!_pinned) Hide(); });
+        var real = list.Where(c => !IsSnip(c)).ToList();
+        if (real.Count > 0)
+        {
+            m.Items.Add(new ToolStripSeparator());
+            bool allStar = real.All(c => c.Star);
+            m.Items.Add(allStar ? $"Unstar all {real.Count}" : $"Star all {real.Count}", null, (o, a) => { foreach (var c in real) c.Star = !allStar; ClipStore.Sort(); ClipStore.SaveSoon(); Refill(); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add($"Delete {real.Count}", null, (o, a) => DeleteMany());
+        }
+        m.Items.Add("Unpick all  (Esc)", null, (o, a) => { _picked.Clear(); Invalidate(); });
+        Theme.Menu(m);
+        _menuOpen = true;
+        m.Closed += (o, a) => { _menuOpen = false; Activate(); };
+        m.Show(this, at);
+    }
+
+    void DeleteMany()
+    {
+        var real = Picked().Where(c => !IsSnip(c)).ToList();   // snippets are deleted on the Snippets tab
+        if (real.Count == 0) return;
+        int stars = real.Count(c => c.Star);
+        if (stars > 0)
+        {
+            _menuOpen = true;
+            var ok = MessageBox.Show(this, $"{stars} of these {real.Count} clips {(stars == 1 ? "is" : "are")} starred. Delete them all anyway?", "LaunchPad", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            _menuOpen = false;
+            if (!ok) return;
+        }
+        ClipStore.Delete(real); _picked.Clear(); Refill();
+    }
 
     void ToggleStar(ClipItem c) { if (IsSnip(c)) return; c.Star = !c.Star; ClipStore.Sort(); ClipStore.SaveSoon(); Refill(); }
 

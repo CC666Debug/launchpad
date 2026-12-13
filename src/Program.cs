@@ -184,7 +184,9 @@ static class Program
                     Theme.Dark = dark;   // only for the picture, nothing saved
                     ClipStore.Settings.Style = style;
                     var f = new ClipPopup();
-                    f.Show(); f.Refill(); Application.DoEvents();
+                    f.Show(); f.Refill();
+                    if (style == "Cosmos") f.TestPick(3, 0, 4);   // multi-select look: three picked, in that order
+                    Application.DoEvents();
                     using var bmp = new Bitmap(f.Width, f.Height);
                     f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
                     bmp.Save(Path.Combine(Paths.Root, "build", $"clips-{style}-{(dark ? "dark" : "light")}.png"));
