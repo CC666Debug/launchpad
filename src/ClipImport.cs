@@ -81,7 +81,7 @@ static class ClipImport
                     var bytes = ms.ToArray();
                     c.Kind = ClipKind.Image; c.ImgW = img.Width; c.ImgH = img.Height;
                     c.Hash = ClipStore.HashOf(c.Kind, null, null, bytes);
-                    File.WriteAllBytes(c.DataPath(".png"), bytes);
+                    ClipStore.WriteBytes(c, ".png", bytes);
                 }
                 else
                 {
@@ -90,7 +90,7 @@ static class ClipImport
                     {
                         var r = File.ReadAllText(rtf, Encoding.Default);
                         if (string.IsNullOrEmpty(text)) text = RtfToText(r);
-                        File.WriteAllText(c.DataPath(".rtf"), r); c.HasRtf = true;
+                        ClipStore.WriteText(c, ".rtf", r); c.HasRtf = true;
                     }
                     if (string.IsNullOrEmpty(text)) { DropData(c); continue; }
                     c.Text = text; c.Kind = c.HasRtf ? ClipKind.Rich : ClipKind.Text;
@@ -161,15 +161,15 @@ static class ClipImport
                         var bytes = ms.ToArray();
                         c.Kind = ClipKind.Image; c.ImgW = img.Width; c.ImgH = img.Height;
                         c.Hash = ClipStore.HashOf(c.Kind, null, null, bytes);
-                        File.WriteAllBytes(c.DataPath(".png"), bytes);
+                        ClipStore.WriteBytes(c, ".png", bytes);
                     }
                     else if (f.TryGetValue("CF_UNICODETEXT", out var ut) || !string.IsNullOrEmpty(main.text))
                     {
                         var text = ut != null ? Encoding.Unicode.GetString(ut).TrimEnd('\0') : main.text;
                         if (string.IsNullOrEmpty(text)) continue;
                         c.Text = text; c.Kind = ClipKind.Text;
-                        if (f.TryGetValue("Rich Text Format", out var rtf)) { File.WriteAllText(c.DataPath(".rtf"), Encoding.Default.GetString(rtf).TrimEnd('\0')); c.HasRtf = true; c.Kind = ClipKind.Rich; }
-                        if (f.TryGetValue("HTML Format", out var html)) { File.WriteAllText(c.DataPath(".html"), Encoding.UTF8.GetString(html).TrimEnd('\0')); c.HasHtml = true; c.Kind = ClipKind.Rich; }
+                        if (f.TryGetValue("Rich Text Format", out var rtf)) { ClipStore.WriteText(c, ".rtf", Encoding.Default.GetString(rtf).TrimEnd('\0')); c.HasRtf = true; c.Kind = ClipKind.Rich; }
+                        if (f.TryGetValue("HTML Format", out var html)) { ClipStore.WriteText(c, ".html", Encoding.UTF8.GetString(html).TrimEnd('\0')); c.HasHtml = true; c.Kind = ClipKind.Rich; }
                         c.Hash = ClipStore.HashOf(ClipKind.Text, text, null, null);
                     }
                     else if (f.TryGetValue("PNG", out var png) || f.TryGetValue("CF_DIB", out _))
@@ -180,7 +180,7 @@ static class ClipImport
                         var bytes = ms.ToArray();
                         c.Kind = ClipKind.Image; c.ImgW = img.Width; c.ImgH = img.Height;
                         c.Hash = ClipStore.HashOf(c.Kind, null, null, bytes);
-                        File.WriteAllBytes(c.DataPath(".png"), bytes);
+                        ClipStore.WriteBytes(c, ".png", bytes);
                     }
                     else continue;
                     found.Add(c);

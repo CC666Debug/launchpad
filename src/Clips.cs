@@ -76,12 +76,13 @@ public class ClipSettings
     };
 }
 
-/// <summary>The saved history: Clips\clips.json plus pictures/formatting in Clips\data.</summary>
+/// <summary>The saved history: Clips\clips.dat plus pictures/formatting in Clips\data — all locked with your Windows login (Dpapi).</summary>
 static class ClipStore
 {
     public static string Dir = Path.Combine(Paths.Root, "Clips");   // (a test can point it somewhere else)
     public static string DataDir => Path.Combine(Dir, "data");
-    static string File1 => Path.Combine(Dir, "clips.json");
+    static string File1 => Path.Combine(Dir, "clips.dat");       // locked
+    static string OldPlain => Path.Combine(Dir, "clips.json");   // before 2.7.3: not locked (locked + removed on first start)
     static readonly JsonSerializerOptions Opts = new() { Converters = { new JsonStringEnumConverter() } };
 
     public static List<ClipItem> Items = new();
@@ -91,8 +92,16 @@ static class ClipStore
 
     public static void Load()
     {
-        try { Items = JsonSerializer.Deserialize<List<ClipItem>>(File.ReadAllText(File1), Opts) ?? new(); } catch { Items = new(); }
+        bool fromPlain = false;
+        try
+        {
+            if (File.Exists(File1)) Items = JsonSerializer.Deserialize<List<ClipItem>>(Dpapi.Unlock(File.ReadAllBytes(File1)), Opts) ?? new();
+            else if (File.Exists(OldPlain)) { Items = JsonSerializer.Deserialize<List<ClipItem>>(File.ReadAllText(OldPlain), Opts) ?? new(); fromPlain = true; }
+            else Items = new();
+        }
+        catch { Items = new(); _loadFailed = File.Exists(File1); }
         Sort();
+        LockOldFiles(fromPlain);
     }
 
     /// <summary>Save a moment later (many copies in a row = one write).</summary>
@@ -107,16 +116,54 @@ static class ClipStore
         Changed?.Invoke();
     }
 
+    static bool _loadFailed;   // a locked file we couldn't open (another Windows account?): never overwrite it
+
     public static void SaveNow()
     {
+        if (_loadFailed) return;
         try
         {
             Directory.CreateDirectory(Dir);
             var tmp = File1 + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(Items, Opts));
+            File.WriteAllBytes(tmp, Dpapi.Lock(JsonSerializer.SerializeToUtf8Bytes(Items, Opts)));
             File.Move(tmp, File1, true);
         }
         catch { }
+    }
+
+    /// <summary>Lock anything still plain from before: the old clips.json and every picture/formatting file.</summary>
+    static void LockOldFiles(bool fromPlain)
+    {
+        try
+        {
+            if (Directory.Exists(DataDir))
+                foreach (var f in Directory.GetFiles(DataDir))
+                {
+                    var b = File.ReadAllBytes(f);
+                    if (!Dpapi.IsLocked(b)) { File.WriteAllBytes(f + ".tmp", Dpapi.Lock(b)); File.Move(f + ".tmp", f, true); }
+                }
+            if (fromPlain)
+            {
+                SaveNow();
+                if (File.Exists(File1)) { File.Delete(OldPlain); foreach (var old in Directory.GetFiles(Dir, "clips.*.json")) File.Delete(old); }
+            }
+        }
+        catch { }
+    }
+
+    // pictures and formatting: always written locked, read back unlocked
+    public static void WriteBytes(ClipItem c, string ext, byte[] b) { Directory.CreateDirectory(DataDir); File.WriteAllBytes(c.DataPath(ext), Dpapi.Lock(b)); }
+    public static void WriteText(ClipItem c, string ext, string s) => WriteBytes(c, ext, Encoding.UTF8.GetBytes(s ?? ""));
+    public static byte[] ReadBytes(ClipItem c, string ext)
+    {
+        try
+        {
+            var p = c.DataPath(ext);
+            if (!File.Exists(p)) return null;
+            var b = File.ReadAllBytes(p);
+            return Dpapi.IsLocked(b) ? Dpapi.Unlock(b) : b;
+        }
+        catch { return null; }
     }
 
     /// <summary>Starred first, then newest.</summary>
@@ -179,7 +226,7 @@ static class ClipStore
         Delete(Items.Where(c => !keepStarred || !c.Star));
     }
 
-    public static string ReadData(ClipItem c, string ext) { try { var p = c.DataPath(ext); return File.Exists(p) ? File.ReadAllText(p) : null; } catch { return null; } }
+    public static string ReadData(ClipItem c, string ext) => ReadBytes(c, ext) is { } b ? Encoding.UTF8.GetString(b) : null;
 
     static readonly Dictionary<string, Image> _thumbs = new();
     /// <summary>Picture of an image clip (cached, small).</summary>
@@ -190,8 +237,8 @@ static class ClipStore
         if (_thumbs.TryGetValue(key, out var img)) return img;
         try
         {
-            using var fs = File.OpenRead(c.DataPath(".png"));
-            using var src = Image.FromStream(fs);
+            using var ms = new MemoryStream(ReadBytes(c, ".png"));
+            using var src = Image.FromStream(ms);
             int max = full ? 900 : 120;
             double k = Math.Min(1.0, Math.Min((double)max / src.Width, (double)max / src.Height));
             img = new Bitmap(src, Math.Max(1, (int)(src.Width * k)), Math.Max(1, (int)(src.Height * k)));
@@ -323,8 +370,8 @@ sealed class ClipWatcher : NativeWindow, IDisposable
             try { if (d.GetDataPresent(DataFormats.Html)) html = d.GetData(DataFormats.Html) as string; } catch { }
             c.Hash = ClipStore.HashOf(ClipKind.Text, text, null, null);   // same words = same clip, whatever the formatting
             Directory.CreateDirectory(ClipStore.DataDir);
-            if (!string.IsNullOrEmpty(rtf) && rtf.Length < 8_000_000) { File.WriteAllText(c.DataPath(".rtf"), rtf); c.HasRtf = true; c.Kind = ClipKind.Rich; }
-            if (!string.IsNullOrEmpty(html) && html.Length < 8_000_000) { File.WriteAllText(c.DataPath(".html"), html); c.HasHtml = true; c.Kind = ClipKind.Rich; }
+            if (!string.IsNullOrEmpty(rtf) && rtf.Length < 8_000_000) { ClipStore.WriteText(c, ".rtf", rtf); c.HasRtf = true; c.Kind = ClipKind.Rich; }
+            if (!string.IsNullOrEmpty(html) && html.Length < 8_000_000) { ClipStore.WriteText(c, ".html", html); c.HasHtml = true; c.Kind = ClipKind.Rich; }
             return c;
         }
         Image img = null;
@@ -339,7 +386,7 @@ sealed class ClipWatcher : NativeWindow, IDisposable
             c.Kind = ClipKind.Image; c.ImgW = img.Width; c.ImgH = img.Height;
             c.Hash = ClipStore.HashOf(c.Kind, null, null, bytes);
             Directory.CreateDirectory(ClipStore.DataDir);
-            File.WriteAllBytes(c.DataPath(".png"), bytes);
+            ClipStore.WriteBytes(c, ".png", bytes);
             img.Dispose();
             return c;
         }
@@ -359,7 +406,7 @@ sealed class ClipWatcher : NativeWindow, IDisposable
                 else { var sc = new StringCollection(); sc.AddRange(there); d.SetFileDropList(sc); d.SetText(string.Join(Environment.NewLine, there)); }
                 break;
             case ClipKind.Image:
-                var img = Image.FromFile(c.DataPath(".png"));
+                var img = new Bitmap(new MemoryStream(ClipStore.ReadBytes(c, ".png")));
                 d.SetImage(img);
                 break;
             default:

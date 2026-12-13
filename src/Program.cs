@@ -11,6 +11,7 @@ static class Program
     {
         // picture test of the clipboard pop-up: runs even while LaunchPad is open (it touches nothing)
         if (args.Contains("--clipshot")) { ApplicationConfiguration.Initialize(); Theme.Load(); ClipShot(); return; }
+        if (args.Contains("--clipcheck")) { ApplicationConfiguration.Initialize(); ClipStore.Load(); var cd = Path.Combine(ClipStore.Dir, "clips.dat"); File.WriteAllText(Path.Combine(Paths.Root, "build", "clipcheck.txt"), $"clips {ClipStore.Items.Count} | dat locked {File.Exists(cd) && Dpapi.IsLocked(File.ReadAllBytes(cd))} | old json there {File.Exists(Path.Combine(ClipStore.Dir, "clips.json"))} | data files {Directory.GetFiles(ClipStore.DataDir).Length}, all locked {Directory.GetFiles(ClipStore.DataDir).All(f => Dpapi.IsLocked(File.ReadAllBytes(f)))}"); return; }
         if (args.Contains("--cliptest")) { ApplicationConfiguration.Initialize(); Theme.Load(); ClipTest(); return; }
         // one LaunchPad at a time: a second start just brings the first one up
         var mutex = new Mutex(true, "LaunchPad.SingleInstance." + Environment.UserName, out bool first);
@@ -131,7 +132,12 @@ static class Program
             log.AppendLine("starred from Ditto: " + ClipStore.Items.Count(c => c.Star));
             log.AppendLine("pictures readable: " + ClipStore.Items.Where(c => c.Kind == ClipKind.Image).Count(c => ClipStore.Picture(c) != null) + " of " + ClipStore.Items.Count(c => c.Kind == ClipKind.Image));
             ClipStore.Sort(); ClipStore.SaveNow();
-            log.AppendLine("saved json: " + new FileInfo(Path.Combine(scratch, "clips.json")).Length / 1024 + " KB");
+            var dat = File.ReadAllBytes(Path.Combine(scratch, "clips.dat"));
+            log.AppendLine($"history file locked: {Dpapi.IsLocked(dat)} ({dat.Length / 1024} KB)");
+            log.AppendLine("test words readable in the file: " + (System.Text.Encoding.UTF8.GetString(dat).Contains("clip test") || System.Text.Encoding.Unicode.GetString(dat).Contains("clip test") ? "YES (bad)" : "no"));
+            log.AppendLine("picture files locked: " + Directory.GetFiles(Path.Combine(scratch, "data")).All(f => Dpapi.IsLocked(File.ReadAllBytes(f))));
+            ClipStore.Items = new(); ClipStore.Load();
+            log.AppendLine($"opens again after locking: {ClipStore.Items.Count} clips, picture shows: {ClipStore.Items.Where(c => c.Kind == ClipKind.Image).Take(3).All(c => ClipStore.Picture(c, true) != null)}");
         }
         catch (Exception ex) { log.AppendLine("ERROR " + ex); }
         try { if (saved != null) Clipboard.SetDataObject(saved, true); log.AppendLine(saved != null ? "your clipboard put back (checked: " + (Clipboard.ContainsText() || Clipboard.ContainsImage() || Clipboard.ContainsFileDropList()) + ")" : "clipboard was empty before, left as is"); } catch (Exception ex) { log.AppendLine("couldn't put clipboard back: " + ex.Message); }
