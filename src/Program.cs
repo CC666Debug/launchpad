@@ -171,6 +171,15 @@ static class Program
                     f.Close(); log.AppendLine($"ok {style} {(dark ? "dark" : "light")}");
                 }
             Theme.Dark = keepDark;
+            ClipStore.Settings.Style = "Cosmos";
+            foreach (var sz in new[] { new Size(1200, 760), new Size(640, 420) })
+            {
+                var f = new ClipPopup(); f.Size = sz; f.Show(); f.Refill(); Application.DoEvents();
+                using var bmp = new Bitmap(f.Width, f.Height);
+                f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                bmp.Save(Path.Combine(Paths.Root, "build", $"clips-size-{sz.Width}.png"));
+                f.Close(); log.AppendLine($"ok size {sz.Width}x{sz.Height}");
+            }
             // reading what's on the clipboard right now (just the type, not the content)
             var d = Clipboard.GetDataObject();
             var c = d != null ? ClipWatcher.Read(d) : null;

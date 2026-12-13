@@ -68,6 +68,8 @@ public class ClipSettings
     public bool AtCaret { get; set; } = true;          // open under the typing cursor when you're in a text box
     public int PopX { get; set; } = int.MinValue;      // where you last dragged it (used when not typing in a box)
     public int PopY { get; set; } = int.MinValue;
+    public int PopW { get; set; }                      // size you last stretched it to (0 = normal)
+    public int PopH { get; set; }
     public List<string> IgnoreApps { get; set; } = new()
     {   // password managers: what they copy never gets saved
         "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe", "enpass.exe", "nordpass.exe", "proton pass.exe", "protonpass.exe"

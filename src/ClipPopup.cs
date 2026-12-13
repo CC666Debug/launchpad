@@ -27,8 +27,9 @@ class ClipPopup : Form
     bool _wasActive, _pinned;
     string _filter = "All";
     static readonly string[] Filters = { "All", "Starred", "Text", "Pictures", "Files", "Snippets" };
-    Rectangle ThemeBtn => new(W - 196, 57, 32, 32);   // sun / moon: tap = light/dark, hold = Theme window
-    Rectangle LookBtn => new(W - 158, 57, 32, 32);    // ✦: Cosmos → Moon → Plain
+    Rectangle ThemeBtn => new(W - 236, 57, 32, 32);   // sun / moon: tap = light/dark, hold = Theme window
+    Rectangle LookBtn => new(W - 198, 57, 32, 32);    // ✦: Cosmos → Moon → Plain
+    Rectangle PinBtn => new(W - 160, 57, 32, 32);     // pin: stays open and on top
     bool _dragging;
     readonly System.Windows.Forms.Timer _hold = new() { Interval = 500 };
     bool _held;
@@ -36,19 +37,25 @@ class ClipPopup : Form
     readonly (float x, float y, float r, float phase)[] _stars;
     float _t;
 
-    const int W = 860, H = 600, HeadH = 112, RowH = 62, FootH = 34, ListW = 520;
+    // size follows the window (drag any edge or corner); the list gets ~60%, the preview the rest
+    int W => ClientSize.Width;
+    int H => ClientSize.Height;
+    int ListW => Math.Clamp((int)(W * 0.6), 360, Math.Max(360, W - 240));
+    const int HeadH = 112, RowH = 62, FootH = 34, BaseW = 860, BaseH = 600, Grip = 8;
 
     public ClipPopup()
     {
         FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; KeyPreview = true;
-        StartPosition = FormStartPosition.Manual; Size = new Size(W, H); Text = "LaunchPad Clipboard";
+        StartPosition = FormStartPosition.Manual; Text = "LaunchPad Clipboard";
+        MinimumSize = new Size(640, 420);
+        var ss = ClipStore.Settings; Size = new Size(ss.PopW >= 640 ? ss.PopW : BaseW, ss.PopH >= 420 ? ss.PopH : BaseH);
         Font = new Font("Segoe UI", 10); DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-        _box.Location = new Point(56, 62); _box.Size = new Size(W - 260, 30);
+        _box.Location = new Point(56, 62); _box.Size = new Size(BaseW - 300, 30);
         _box.PlaceholderText = "Search your clipboard…";
         Controls.Add(_box);
         var rnd = new Random(1313);   // same sky every time
-        _stars = Enumerable.Range(0, 140).Select(_ => ((float)rnd.NextDouble() * W, (float)rnd.NextDouble() * H, (float)(rnd.NextDouble() * 1.6 + 0.4), (float)(rnd.NextDouble() * 6.28))).ToArray();
+        _stars = Enumerable.Range(0, 140).Select(_ => ((float)rnd.NextDouble() * BaseW, (float)rnd.NextDouble() * BaseH, (float)(rnd.NextDouble() * 1.6 + 0.4), (float)(rnd.NextDouble() * 6.28))).ToArray();
         _box.TextChanged += (s, e) => { _sel = 0; _top = 0; Refill(); };
         KeyDown += OnKeys;
         MouseWheel += (s, e) => { _top = Math.Clamp(_top - Math.Sign(e.Delta) * 2, 0, Math.Max(0, _shown.Count - Rows)); Invalidate(); };
@@ -68,7 +75,8 @@ class ClipPopup : Form
             if (e.Button != MouseButtons.Left) return;
             if (ThemeBtn.Contains(e.Location)) { _held = false; _hold.Start(); return; }
             if (LookBtn.Contains(e.Location)) { NextLook(); return; }
-            if (e.Y < 54 || (e.Y < 92 && e.X > LookBtn.Right))
+            if (PinBtn.Contains(e.Location)) { _pinned = !_pinned; Invalidate(); return; }
+            if (e.Y < 54 || (e.Y < 92 && e.X > PinBtn.Right))
             {
                 _dragging = true;
                 ReleaseCapture(); Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);   // WM_NCLBUTTONDOWN on the caption: Windows moves it
@@ -84,7 +92,7 @@ class ClipPopup : Form
             if (!_held && ThemeBtn.Contains(e.Location)) Theme.Toggle();
         };
         _hold.Tick += (s, e) => { _hold.Stop(); _held = true; OpenThemes(); };
-        MouseMove += (s, e) => Cursor = ThemeBtn.Contains(e.Location) || LookBtn.Contains(e.Location) ? Cursors.Hand : e.Y < 54 ? Cursors.SizeAll : Cursors.Default;
+        MouseMove += (s, e) => Cursor = ThemeBtn.Contains(e.Location) || LookBtn.Contains(e.Location) || PinBtn.Contains(e.Location) ? Cursors.Hand : e.Y < 54 ? Cursors.SizeAll : Cursors.Default;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ReleaseCapture();
@@ -109,6 +117,26 @@ class ClipPopup : Form
         _themeDlg.Show(this);
     }
 
+    // drag any edge or corner to resize (it has no normal frame)
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg != 0x84 || (int)m.Result != 1) return;   // WM_NCHITTEST, only where it said "inside"
+        var p = PointToClient(new Point(unchecked((short)(long)m.LParam), unchecked((short)((long)m.LParam >> 16))));
+        bool l = p.X < Grip, r = p.X >= Width - Grip, t = p.Y < Grip, b = p.Y >= Height - Grip;
+        m.Result = (IntPtr)(t && l ? 13 : t && r ? 14 : b && l ? 16 : b && r ? 17 : l ? 10 : r ? 11 : t ? 12 : b ? 15 : 1);
+    }
+
+    protected override void OnResize(EventArgs e) { base.OnResize(e); if (IsHandleCreated) { _top = Math.Clamp(_top, 0, Math.Max(0, _shown.Count - Rows)); Invalidate(); } }
+
+    protected override void OnResizeEnd(EventArgs e)
+    {
+        base.OnResizeEnd(e);
+        var s = ClipStore.Settings;
+        if (s.PopW == Width && s.PopH == Height) return;
+        s.PopW = Width; s.PopH = Height; SaveStore?.Invoke();   // opens this size next time
+    }
+
     protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x80; return cp; } }   // no Alt+Tab entry
 
     int Rows => (H - HeadH - FootH - 8) / RowH;
@@ -131,10 +159,10 @@ class ClipPopup : Form
         if (s.AtCaret && Caret() is Rectangle c)
         {
             var area = Screen.FromPoint(c.Location).WorkingArea;
-            int x = Math.Clamp(c.Left - 60, area.Left, area.Right - W);
+            int x = Math.Clamp(c.Left - 60, area.Left, area.Right - Width);
             int y = c.Bottom + 8;
-            if (y + H > area.Bottom) y = c.Top - H - 8;   // no room below: above it
-            return new Point(x, Math.Clamp(y, area.Top, area.Bottom - H));
+            if (y + Height > area.Bottom) y = c.Top - Height - 8;   // no room below: above it
+            return new Point(x, Math.Clamp(y, area.Top, area.Bottom - Height));
         }
         if (s.PopX != int.MinValue)
         {
@@ -142,7 +170,7 @@ class ClipPopup : Form
             if (Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(new Point(p.X + 60, p.Y + 20)))) return p;
         }
         var scr = Screen.FromPoint(Cursor.Position).WorkingArea;
-        return new Point(scr.Left + (scr.Width - W) / 2, scr.Top + Math.Max(0, (scr.Height - H) / 3));
+        return new Point(scr.Left + (scr.Width - Width) / 2, scr.Top + Math.Max(0, (scr.Height - Height) / 3));
     }
 
     /// <summary>Where the blinking text cursor is, in screen spots (programs that draw their own, like browsers, don't say).</summary>
@@ -262,7 +290,8 @@ class ClipPopup : Form
         Preview(g, L, new Rectangle(ListW + 8, y0, W - ListW - 26, H - y0 - FootH - 10), plain);
 
         // footer
-        var hint = "Enter paste  ·  Shift+Enter plain text  ·  Ctrl+1–9  ·  Ctrl+S star  ·  Ctrl+E edit  ·  Ctrl+N snippet  ·  Del  ·  Tab filter  ·  Ctrl+P " + (_pinned ? "unpin" : "pin");
+        var hint = W >= 900 ? "Enter paste  ·  Shift+Enter plain text  ·  Ctrl+1–9  ·  Ctrl+S star  ·  Ctrl+E edit  ·  Ctrl+N snippet  ·  Del  ·  Tab filter  ·  Ctrl+P pin"
+                 : "Enter paste  ·  Shift+Enter plain  ·  Ctrl+1–9  ·  Ctrl+N snippet  ·  Tab filter";
         TextRenderer.DrawText(g, hint, new Font("Segoe UI", 8.5f), new Rectangle(0, H - FootH, W, FootH), L.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         using (var p = new Pen(Color.FromArgb(plain ? 255 : 140, L.Glow), 1.2f)) g.DrawRectangle(p, 0, 0, W - 1, H - 1);
     }
@@ -278,8 +307,10 @@ class ClipPopup : Form
             g.FillPath(pb, path);
         }
         // stars, gently twinkling
-        foreach (var (x, y, r, ph) in _stars)
+        float kx = (float)W / BaseW, ky = (float)H / BaseH;
+        foreach (var (x0, y0s, r, ph) in _stars)
         {
+            float x = x0 * kx, y = y0s * ky;
             int a = (int)(110 + 110 * Math.Sin(_t * (0.6 + r * 0.4) + ph));
             using var b = new SolidBrush(Color.FromArgb(Math.Clamp(a, 20, 230), L.Star));
             g.FillEllipse(b, x, y, r, r);
@@ -311,7 +342,7 @@ class ClipPopup : Form
         int tw = TextRenderer.MeasureText("Clipboard", titleFont).Width;
         var count = $"{ClipStore.Items.Count} kept · {ClipStore.Items.Count(c => c.Star)} starred";
         TextRenderer.DrawText(g, count, Font, new Point(96 + tw + 6, 22), L.Dim);
-        if (ClipStore.Settings.Style == "Moon")
+        if (ClipStore.Settings.Style == "Moon" && W >= 800)
         {   // the eight phases, tonight's one bright
             double now = MoonPhase(DateTime.Now);
             int cur = (int)Math.Round(now * 8) % 8;
@@ -326,10 +357,9 @@ class ClipPopup : Form
         double ph = MoonPhase(DateTime.Now);
         MoonDisc(g, new RectangleF(W - 66, 16, 40, 40), ph, L);
         TextRenderer.DrawText(g, MoonName(ph), new Font("Segoe UI", 8.5f), new Rectangle(W - 200, 58, 180, 18), L.Dim, TextFormatFlags.Right);
-        if (_pinned) TextRenderer.DrawText(g, "📌 pinned", Font, new Rectangle(W - 200, 76, 180, 18), L.Glow, TextFormatFlags.Right);
 
         // search field
-        var sr = new Rectangle(40, 56, W - 250, 34);
+        var sr = new Rectangle(40, 56, Math.Max(200, ThemeBtn.Left - 50), 34);
         using (var path = Round(sr, 10))
         {
             using var b = new SolidBrush(Color.FromArgb(plain ? 255 : 200, L.BoxBg)); g.FillPath(b, path);
@@ -339,11 +369,11 @@ class ClipPopup : Form
         _box.Location = new Point(sr.X + 14, sr.Y + 4); _box.Width = sr.Width - 24;
 
         // sun/moon (theme) and ✦ (look) buttons
-        foreach (var (rect, glyph) in new[] { (ThemeBtn, Theme.Dark ? "☀" : "☾"), (LookBtn, "✦") })
+        foreach (var (rect, glyph, on) in new[] { (ThemeBtn, Theme.Dark ? "☀" : "☾", false), (LookBtn, "✦", false), (PinBtn, "📌", _pinned) })
         {
-            using (var b = new SolidBrush(Color.FromArgb(plain ? 255 : 150, plain ? Theme.Btn : L.BoxBg))) g.FillEllipse(b, rect);
-            using (var p = new Pen(Color.FromArgb(150, L.Glow))) g.DrawEllipse(p, rect);
-            TextRenderer.DrawText(g, glyph, new Font("Segoe UI Symbol", 12), rect, L.Glow, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            using (var b = new SolidBrush(on ? Color.FromArgb(230, L.Glow) : Color.FromArgb(plain ? 255 : 150, plain ? Theme.Btn : L.BoxBg))) g.FillEllipse(b, rect);
+            using (var p = new Pen(Color.FromArgb(on ? 255 : 150, L.Glow), on ? 2f : 1f)) g.DrawEllipse(p, rect);
+            TextRenderer.DrawText(g, glyph, new Font(glyph == "📌" ? "Segoe UI Emoji" : "Segoe UI Symbol", glyph == "📌" ? 11 : 12), rect, on ? OnGlow(L) : L.Glow, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }
 
